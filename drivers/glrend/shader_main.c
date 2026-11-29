@@ -13,6 +13,7 @@ static void get_shader_variables(br_gl_main_shader *self, const GladGLContext *g
     self->attributes.aUV         = gl->GetAttribLocation(self->program, "aUV");
     self->attributes.aNormal     = gl->GetAttribLocation(self->program, "aNormal");
     self->attributes.aColour     = gl->GetAttribLocation(self->program, "aColour");
+    self->attributes.aTangent    = gl->GetAttribLocation(self->program, "aTangent");
     self->uniforms.main_texture  = gl->GetUniformLocation(self->program, "main_texture");
     self->uniforms.index_texture = gl->GetUniformLocation(self->program, "index_texture");
     self->uniforms.bump_texture  = gl->GetUniformLocation(self->program, "bump_texture");

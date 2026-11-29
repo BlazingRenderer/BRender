@@ -57,6 +57,7 @@ static GLuint build_vbo(const GladGLContext *gl, const struct v11model *model, s
             nextVtx->map = *(br_vector2_f *)(gp->map + v);
             nextVtx->n   = *(br_vector3_f *)(gp->normal + v);
             VertexGLSetColour(nextVtx, gp->vertex_colours[v]);
+            VertexGLSetTangent(nextVtx, gp->tangent != NULL ? &gp->tangent[v] : NULL);
         }
 
         v_offset += (GLsizei)(gp->nvertices * sizeof(br_vertex_gl));

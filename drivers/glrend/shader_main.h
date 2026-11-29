@@ -13,6 +13,7 @@ typedef struct br_gl_main_shader {
         GLint aUV;       /* UV, vec2 */
         GLint aNormal;   /* Vertex Normal, vec3 */
         GLint aColour;   /* Vertex colour, vec4 */
+        GLint aTangent;  /* Tangent frame, vec4 */
     } attributes;
 
     struct {

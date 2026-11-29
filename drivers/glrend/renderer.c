@@ -799,6 +799,7 @@ br_int_32 RendererGLNextImmTri(br_renderer *self, struct v11group *group, br_vec
         .n   = *(br_vector3_f *)&group->normal[fp.v[0]],
     };
     VertexGLSetColour(v0, group->vertex_colours[fp.v[0]]);
+    VertexGLSetTangent(v0, group->tangent != NULL ? &group->tangent[fp.v[0]] : NULL);
 
     *v1 = (br_vertex_gl){
         .p   = *(br_vector3_f *)&group->position[fp.v[1]],
@@ -806,6 +807,7 @@ br_int_32 RendererGLNextImmTri(br_renderer *self, struct v11group *group, br_vec
         .n   = *(br_vector3_f *)&group->normal[fp.v[1]],
     };
     VertexGLSetColour(v1, group->vertex_colours[fp.v[1]]);
+    VertexGLSetTangent(v1, group->tangent != NULL ? &group->tangent[fp.v[1]] : NULL);
 
     *v2 = (br_vertex_gl){
         .p   = *(br_vector3_f *)&group->position[fp.v[2]],
@@ -813,6 +815,7 @@ br_int_32 RendererGLNextImmTri(br_renderer *self, struct v11group *group, br_vec
         .n   = *(br_vector3_f *)&group->normal[fp.v[2]],
     };
     VertexGLSetColour(v2, group->vertex_colours[fp.v[2]]);
+    VertexGLSetTangent(v2, group->tangent != NULL ? &group->tangent[fp.v[2]] : NULL);
 
     return (br_int_32)base;
 }

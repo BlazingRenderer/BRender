@@ -76,6 +76,7 @@ GLuint RendererGLGetSampler(br_renderer *self, const br_sampler_info_gl *info);
  * vertex.c
  */
 void VertexGLSetColour(br_vertex_gl *v, br_colour colour);
+void VertexGLSetTangent(br_vertex_gl *v, const br_vector4 *tangent);
 void VertexGLSetAttribs(const GladGLContext *gl, const br_gl_main_shader *shader);
 
 /*
