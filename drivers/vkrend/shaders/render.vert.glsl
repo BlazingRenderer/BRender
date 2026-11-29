@@ -17,6 +17,11 @@
  * A BRender normal transforms by the inverse transpose of the model-view linear part,
  * so the shader derives the normal matrix from the model-view it already receives.
  *
+ * The vertex tangent does not: it lies in the surface and transforms with the
+ * model-view's own linear part. Its w is the bitangent's sign and is passed on
+ * unchanged, so the fragment stage builds the shading frame where the group carries a
+ * tangent and falls back to the mapping's derivatives where it does not.
+ *
  * Flat shading samples the normal at the provoking vertex, so the normal is emitted both
  * interpolated and flat; the lit fragment shader picks by the surface's shading mode.
  *
@@ -55,6 +60,7 @@ layout(location = 0) in vec3 aPosition;
 layout(location = 1) in vec3 aNormal;
 layout(location = 2) in vec2 aMap;
 layout(location = 3) in vec4 aColour;
+layout(location = 4) in vec4 aTangent;
 
 layout(location = 0) out vec3 vViewPosition;
 layout(location = 1) out vec3 vNormal;
@@ -64,6 +70,7 @@ layout(location = 4) out vec4 vColour;
 layout(location = 5) out vec3 vLightAmbient;
 layout(location = 6) out vec3 vLightDiffuse;
 layout(location = 7) out vec3 vLightSpecular;
+layout(location = 8) out vec4 vTangent;
 
 out float gl_ClipDistance[MAX_CLIP_PLANES];
 
@@ -76,6 +83,20 @@ void main()
     vec3 normal = transpose(inverse(mat3(pc.model_view))) * aNormal;
     vNormal     = normal;
     vFlatNormal = normal;
+
+    /*
+     * A tangent is a direction in the view space position is in, so it takes
+     * model_view and not the normal matrix: the normal matrix exists to keep a normal
+     * perpendicular under a non-uniform scale, and would tilt the frame off the
+     * surface the tangent lies in. A vertex with no usable tangent contributes zero,
+     * so a group that carries none leaves the fragment stage on the derivative frame.
+     */
+    vec3  tangentDirection     = mat3(pc.model_view) * aTangent.xyz;
+    float tangentLengthSquared = dot(tangentDirection, tangentDirection);
+
+    vTangent = aTangent.w != 0.0 && tangentLengthSquared > 0.0
+                   ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w)
+                   : vec4(0.0);
 
     vColour = aColour;
 

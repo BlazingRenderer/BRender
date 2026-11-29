@@ -1,18 +1,26 @@
 /*
  * A tangent-space bump map for the lit fragment shaders.
  *
- * Fragments only: the frame comes from dFdx/dFdy of the mapping, which a vertex shader
- * does not have, so this is included by the lit fragment shaders and not by
- * render.lighting.glsl, which the vertex stage also includes for its GOURAUD path.
+ * Fragments only: the derivative frame comes from dFdx/dFdy of the mapping, which a
+ * vertex shader does not have, so this is included by the lit fragment shaders and not
+ * by render.lighting.glsl, which the vertex stage also includes for its GOURAUD path.
  *
  * glrend's bumpNormal() (drivers/glrend/brender.frag.glsl) is the same construction and
- * the same reasoning: br_vertex carries no tangent, so the frame is derived from the
- * mapping derivatives and follows the interpolated normal on a smoothly shaded triangle.
+ * the same reasoning: br_vertex carries a tangent, so the shading frame comes from the
+ * vertex's own where the group has one, and from the mapping's derivatives - following
+ * the interpolated normal on a smoothly shaded triangle - where it has none.
  */
 #include "render.lighting.glsl"
 
+layout(location = 8) in vec4 vTangent;
+
 layout(set = 0, binding = 4) uniform sampler2D bump_map;
 
+/*
+ * The surface's tangent frame from the derivatives of the mapping: the frame the height
+ * offset is measured in, and the shading frame where the group has no vertex tangent.
+ * The frame follows the interpolated normal on a smoothly shaded triangle.
+ */
 bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
     vec3 dp1 = dFdx(p);
@@ -42,6 +50,34 @@ bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 f
      */
     frame = mat3(-t * invmax, -b * invmax, n);
     return abs(determinant(frame)) > 0.0;
+}
+
+/*
+ * The shading normal's frame: the vertex's own tangent where the model supplied one,
+ * and the derivative frame where it did not. The vertex tangent is the mapping's +U
+ * direction under the model's own co-ordinates, so it does not follow the screen-space
+ * gradients of a tiled or affine-projected mapping.
+ */
+mat3 shadingFrame(in vec3 n, in vec4 vertexTangent, in mat3 derivativeFrame)
+{
+    /*
+     * w is the bitangent's sign and is interpolated, so a fragment between a usable
+     * vertex and an unusable one carries a fraction. abs(w) > 0.5 takes the vertex frame
+     * exactly when the interpolation is closer to a usable vertex than to an unusable
+     * one; sign() rather than multiplying by w, because a fraction is neither sign.
+     */
+    if(abs(vertexTangent.w) <= 0.5)
+        return derivativeFrame;
+
+    vec3  t             = vertexTangent.xyz;
+    float lengthSquared = dot(t, t);
+
+    if(!(lengthSquared > 0.0) || isinf(lengthSquared))
+        return derivativeFrame;
+
+    t *= inversesqrt(lengthSquared);
+
+    return mat3(t, cross(n, t) * sign(vertexTangent.w), n);
 }
 
 /*
@@ -118,6 +154,11 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
 
     /* Depth controls only the height offset, not the normal perturbation. */
     if(pc.material.bump_depth != 0.0) {
+        /*
+         * Only the offset keeps the derivative frame: its columns are scaled UV
+         * gradients, which is the unit the offset is measured in. A unit-length vertex
+         * tangent does not carry that scale, so it is the shading normal's frame alone.
+         */
         vec2 offset = bumpOffset(p, frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).a);
         vec2 mappedOffset = bumpOffsetToSurfaceUV(offset);
         if(any(isnan(mappedOffset)) || any(isinf(mappedOffset)))
@@ -127,5 +168,5 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
     }
 
     if(!gouraudShading() && pc.material.bump_scale != 0.0)
-        n = bumpNormal(frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+        n = bumpNormal(shadingFrame(normalize(n), vTangent, frame), bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
 }
