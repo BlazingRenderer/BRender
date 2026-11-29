@@ -68,15 +68,14 @@
  *                  degree off straight up: the map must change nothing, so the
  *                  shade is the unperturbed normal's.
  *
- * A non-similarity material chain (a sheared bump_map_transform) is deliberately
- * not a case here. The vertex tangent is the surface-UV frame and the sampled
- * bump normal is the bump-UV frame; they only coincide for a similarity, and
- * making them differ is issue #92, not a shading-frame defect. See the commit
- * body.
- *
  * Three cases then ask the *vertex* frame questions the mapping's own frame
- * cannot answer, and they are the second half of the witness: see "The vertex
- * frame" below for the case list and what each predicts.
+ * cannot answer: see "The vertex frame" below for the case list and what each
+ * predicts.
+ *
+ * The last group composes the material's map chain into that frame, which is what a
+ * non-similarity bump_map_transform needs: a texel is a direction in the co-ordinate
+ * the bump map is sampled at, and the vertex's tangent describes the model's. See
+ * "The material's map chain" below for the five chains and what each predicts.
  */
 #include <math.h>
 #include <stdio.h>
@@ -810,14 +809,13 @@ static int bw_uniform_interior(bw_state *st, double predicted, const char *name)
 }
 
 /*
- * The shade a frame and a texel predict: the texel's three components in the frame t, b, n,
- * normalised, against the directional light. The frame is passed in by column so a case can
- * hand it a frame it mirrored or interpolated itself.
+ * The shading normal a frame and a texel name: the texel's three components in the frame t, b,
+ * n, normalised. The frame is passed in by column so a case can hand it a frame it mirrored,
+ * interpolated or composed itself.
  */
-static double bw_frame_shade(const bw_state *st, const double t[3], const double b[3], const double n[3], const br_uint_8 rgb[3])
+static void bw_frame_normal(const double t[3], const double b[3], const double n[3], const br_uint_8 rgb[3], br_vector3 *out)
 {
     br_vector3 ts, normal, sum, term;
-    double     dot;
 
     bw_decode(rgb, &ts);
     BrVector3SetFloat(&normal, (float)n[0], (float)n[1], (float)n[2]);
@@ -829,15 +827,40 @@ static double bw_frame_shade(const bw_state *st, const double t[3], const double
     BrVector3Add(&sum, &sum, &term);
     BrVector3Scale(&term, &normal, ts.v[2]);
     BrVector3Add(&sum, &sum, &term);
-    BrVector3Normalise(&sum, &sum);
+    BrVector3Normalise(out, &sum);
+}
 
-    dot = BrScalarToFloat(BrVector3Dot(&sum, &st->light_dir));
+/*
+ * The shade that normal predicts against the case's directional light, on the same scale as
+ * an 8-bit channel. The frame is by column, as bw_frame_normal() takes it.
+ */
+static double bw_frame_shade(const bw_state *st, const double t[3], const double b[3], const double n[3], const br_uint_8 rgb[3])
+{
+    br_vector3 normal;
+    double     dot;
+
+    bw_frame_normal(t, b, n, rgb, &normal);
+
+    dot = BrScalarToFloat(BrVector3Dot(&normal, &st->light_dir));
     if(dot < 0.0)
         dot = 0.0;
     if(dot > 1.0)
         dot = 1.0;
 
     return dot * 255.0;
+}
+
+/* The angle between a shading normal and the face normal, in degrees. */
+static double bw_tilt_degrees(const br_vector3 *normal, const br_vector3 *n)
+{
+    double dot = BrScalarToFloat(BrVector3Dot(normal, n));
+
+    if(dot > 1.0)
+        dot = 1.0;
+    if(dot < -1.0)
+        dot = -1.0;
+
+    return acos(dot) * 180.0 / 3.14159265358979323846;
 }
 
 /*
@@ -1120,6 +1143,254 @@ static int bw_vertex_frame_case(bw_state *st)
 }
 
 /*
+ * The material's map chain
+ *
+ * br_vertex::t is the frame of the *model's* UV, and a bump map is not sampled there: the
+ * shaders sample it at mapTransform(bumpMapTransform(surfaceUV)), whose linear part one of
+ * the chains below writes down. The texel is a direction in the frame of that co-ordinate,
+ * so the bump-space axes are the vertex frame's carried back through the inverse of the
+ * chain:
+ *
+ *     [T_b, B_b] = [T_v, B_v] * inverse(L)
+ *
+ * The chain is written in br_matrix23's order - linear[i][j], i the axis that goes in and j
+ * the component that comes out, uv_out[j] = sum over i of uv_in[i] * linear[i][j] - so the
+ * inverse's j-th row carries the vertex's two axes onto the chain's j-th axis, and
+ * T_b = inverse(0, 0) * T_v + inverse(0, 1) * B_v.
+ * GLSL's mat2 holds the same matrix transposed, and that is what the shaders compose: their
+ * mat2(map_transform) * mat2(bump_map_transform) is this product with the indices the other
+ * way round. The two are one frame, and only a chain that is neither a translation nor a
+ * positive uniform scale can tell them apart, so the controls below cannot catch the
+ * transpose and the other three cases are what do.
+ *
+ *   chain-identity  the identity: the controls. A chain that is a translation or a positive
+ *                   uniform scale cannot move the frame, so both must predict the identity
+ *                   case's number to the last bit - comparing the doubles, not a band, since
+ *                   a composition that is off by a rounding still passes a tolerance.
+ *   chain-scale     a uniform 2x scale, which is the only chain any fixture has:
+ *                   scene-bump-tiled's bump_map_transform.
+ *   chain-rotate    the bump map's UVs turned a quarter turn, so the map's +U is world -Y. This
+ *                   is the case the composition exists for: the bump map's own axes are not the
+ *                   vertex's, and a shader that used the vertex frame as it stands would shade
+ *                   the map as though the chain were the identity.
+ *   chain-reflect   a mirror in U. The composed tangent flips, so the side cross(n, T) puts the
+ *                   bitangent on flips with it, and w - which was the model's - is now the
+ *                   wrong side: the frame's own w is recovered from the composed pair. A mirror
+ *                   is its own transpose, so this case cannot catch a transposed chain.
+ *   chain-shear     V gains two U-steps per V-step. The chain's two axes are not at right angles,
+ *                   so the composed tangent turns; the frame is rebuilt from the tangent and the
+ *                   normal, so it stays a unit frame and the texel keeps the angle it had off
+ *                   the normal. Both are asserted: the tilt (printed) against the identity
+ *                   case's, and the shade against the frame held as it was.
+ */
+typedef struct bw_chain {
+    const char *name;
+    double      linear[2][2]; /* br_matrix23 order: linear[i][j] is the i-th axis' j-th component */
+    br_boolean  moves;        /* BR_FALSE where the chain must leave the frame exactly as it was */
+} bw_chain;
+
+static const bw_chain bw_chains[] = {
+    {"chain-identity", {{1.0, 0.0}, {0.0, 1.0}},  BR_FALSE},
+    {"chain-scale",    {{2.0, 0.0}, {0.0, 2.0}},  BR_FALSE},
+    {"chain-rotate",   {{0.0, 1.0}, {-1.0, 0.0}}, BR_TRUE },
+    {"chain-reflect",  {{-1.0, 0.0}, {0.0, 1.0}}, BR_TRUE },
+    {"chain-shear",    {{1.0, 2.0}, {0.0, 1.0}},  BR_TRUE },
+};
+
+/* The chain as the material carries it. */
+static void bw_chain_matrix(const bw_chain *c, br_matrix23 *m)
+{
+    BrMatrix23Identity(m);
+
+    for(int i = 0; i < 2; ++i)
+        for(int j = 0; j < 2; ++j)
+            m->m[i][j] = BR_SCALAR(c->linear[i][j]);
+}
+
+/*
+ * One chain, rendered on the witness's own identity quad: the model whose vertices carry the
+ * frame the identity chart names, with the chain set on the material's bump_map_transform.
+ * The prediction is that frame composed through the inverse of the chain, and the two frames it
+ * must be told apart from are reported beside it - the vertex frame unchanged, which is what a
+ * shader that ignored the chain would use, and, where the chain mirrors, the composed tangent
+ * with the vertex's w carried, which is what a shader that ignored the composed handedness would
+ * use.
+ */
+static int bw_chain_case(bw_state *st, const bw_chain *c)
+{
+    const bw_mapping *mapping = &bw_cases[0].mapping; /* the identity chart, which models[0] draws */
+    br_matrix23       transform;
+    br_vector3        n = BR_VECTOR3(0.0, 0.0, 1.0), world;
+    br_vector3        dpdu, dpdv, t, b, term, cross_nt;
+    br_scalar         w;
+    double            det, inverse[2][2], vertex_w;
+    double            tv[3], bv[3], nv[3], tb[3], bb[3], t_frame[3], b_frame[3], b_carried[3];
+    double            predicted, carried, handedness, identity_predicted;
+    double            tilt, identity_tilt, length, cx[3], side, vertex_side;
+    int               failures = 0, measured;
+
+    /* The frame the identity chart names, which bw_build_model() wrote onto the quad. */
+    if(!bw_derivatives(mapping, &dpdu, &dpdv)) {
+        BrLogError("RT", "bump witness: %s: the chart it composes onto names no frame.", c->name);
+        return 1;
+    }
+
+    BrVector3Scale(&term, &n, BrVector3Dot(&dpdu, &n));
+    BrVector3Sub(&t, &dpdu, &term);
+    BrVector3Normalise(&t, &t);
+    BrVector3Cross(&cross_nt, &n, &t);
+    w = BrVector3Dot(&cross_nt, &dpdv) < BR_SCALAR(0.0) ? BR_SCALAR(-1.0) : BR_SCALAR(1.0);
+    BrVector3Scale(&b, &cross_nt, w);
+
+    for(int i = 0; i < 3; ++i) {
+        tv[i] = BrScalarToFloat(t.v[i]);
+        bv[i] = BrScalarToFloat(b.v[i]);
+        nv[i] = BrScalarToFloat(n.v[i]);
+    }
+    vertex_w = BrScalarToFloat(w);
+
+    det = c->linear[0][0] * c->linear[1][1] - c->linear[0][1] * c->linear[1][0];
+
+    if(det == 0.0) {
+        BrLogError("RT", "bump witness: %s: the chain has no inverse, so it names no frame.", c->name);
+        return 1;
+    }
+
+    /* The 2x2 inverse, in the same br_matrix23 order: the j-th row takes the axes onto the j-th. */
+    inverse[0][0] = c->linear[1][1] / det;
+    inverse[0][1] = -c->linear[0][1] / det;
+    inverse[1][0] = -c->linear[1][0] / det;
+    inverse[1][1] = c->linear[0][0] / det;
+
+    for(int i = 0; i < 3; ++i) {
+        tb[i] = inverse[0][0] * tv[i] + inverse[0][1] * bv[i];
+        bb[i] = inverse[1][0] * tv[i] + inverse[1][1] * bv[i];
+    }
+
+    /* The tangent is normalised and the bitangent is recovered from it, as the shader does. */
+    length = sqrt(tb[0] * tb[0] + tb[1] * tb[1] + tb[2] * tb[2]);
+    for(int i = 0; i < 3; ++i)
+        t_frame[i] = tb[i] / length;
+
+    /*
+     * B is cross(n, T) on the side the composed pair puts it, and that side - not the vertex's
+     * w - is the handedness a mirroring chain reverses.
+     */
+    cx[0]       = nv[1] * t_frame[2] - nv[2] * t_frame[1];
+    cx[1]       = nv[2] * t_frame[0] - nv[0] * t_frame[2];
+    cx[2]       = nv[0] * t_frame[1] - nv[1] * t_frame[0];
+    side        = cx[0] * bb[0] + cx[1] * bb[1] + cx[2] * bb[2] < 0.0 ? -1.0 : 1.0;
+    vertex_side = vertex_w < 0.0 ? -1.0 : 1.0;
+
+    for(int i = 0; i < 3; ++i) {
+        b_frame[i]   = cx[i] * side;
+        b_carried[i] = cx[i] * vertex_side;
+    }
+
+    predicted  = bw_frame_shade(st, t_frame, b_frame, nv, bw_normal_identity);
+    carried    = bw_frame_shade(st, tv, bv, nv, bw_normal_identity);
+    handedness = bw_frame_shade(st, t_frame, b_carried, nv, bw_normal_identity);
+
+    bw_frame_normal(t_frame, b_frame, nv, bw_normal_identity, &world);
+    tilt = bw_tilt_degrees(&world, &n);
+
+    /*
+     * The identity case's own prediction is the control's reference: the same texel and the same
+     * light through the frame the identity chart names.
+     */
+    {
+        br_vector3 identity_world;
+
+        if(!bw_predict(st, &bw_cases[0], &identity_world, &identity_predicted)) {
+            BrLogError("RT", "bump witness: %s: the identity case it is a control for has no frame.", c->name);
+            return 1;
+        }
+
+        identity_tilt = bw_tilt_degrees(&identity_world, &n);
+    }
+
+    if(c->moves) {
+        if(fabs(predicted - carried) <= (double)BW_TOLERANCE) {
+            BrLogError("RT",
+                       "bump witness: %s: the composed frame predicts %.6f and the vertex frame held as it was %.6f, so the case cannot "
+                       "see the chain.",
+                       c->name, predicted, carried);
+            failures++;
+        }
+    } else if(predicted != identity_predicted) {
+        BrLogError("RT",
+                   "bump witness: %s: the chain composes to %.17g where the identity case predicts %.17g, and a chain that is a "
+                   "translation or a positive uniform scale cannot move the frame at all.",
+                   c->name, predicted, identity_predicted);
+        failures++;
+    }
+
+    /* A shear turns the tangent but leaves the frame a unit frame, so the texel keeps its angle. */
+    if(c->moves && fabs(tilt - identity_tilt) > 1e-6) {
+        BrLogError("RT",
+                   "bump witness: %s: the texel tilts %.6f degrees off the normal where the identity case's tilts %.6f, and a chain "
+                   "that leaves the frame a unit frame cannot change that.",
+                   c->name, tilt, identity_tilt);
+        failures++;
+    }
+
+    /* A mirror reverses cross(n, t), so the vertex's w is the wrong side and the composed w is not. */
+    if(det < 0.0 && fabs(predicted - handedness) <= (double)BW_TOLERANCE) {
+        BrLogError("RT",
+                   "bump witness: %s: carrying the vertex's w across a mirroring chain predicts %.6f and the composed handedness "
+                   "%.6f, so the case cannot see which side the bitangent is on.",
+                   c->name, handedness, predicted);
+        failures++;
+    }
+
+    bw_chain_matrix(c, &transform);
+    st->material->bump_map_transform = transform;
+
+    if(bw_render(st, st->models[0], st->map_identity) != BRE_OK) {
+        BrLogError("RT", "bump witness: %s: could not render.", c->name);
+        BrMatrix23Identity(&st->material->bump_map_transform);
+        return failures + 1;
+    }
+
+    BrMatrix23Identity(&st->material->bump_map_transform);
+    st->material->bump_map = st->map_identity;
+    BrMaterialUpdate(st->material, BR_MATU_ALL);
+
+    if(!bw_coverage(st)) {
+        BrLogError("RT", "bump witness: %s: the scene drew nothing.", c->name);
+        return failures + 1;
+    }
+
+    measured = bw_probe(st);
+    BrLogInfo("RT",
+              "bump witness: %-14s predicted shade %3d, measured %3d, texel tilt %5.2f degrees off the normal; the vertex frame held "
+              "as it was would have predicted %3d.",
+              c->name, (int)floor(predicted + 0.5), measured, tilt, (int)floor(carried + 0.5));
+
+    if(det < 0.0)
+        BrLogInfo("RT", "bump witness: %-14s with the vertex's w carried across the chain instead it would have predicted %3d.", c->name,
+                  (int)floor(handedness + 0.5));
+
+    if(fabs((double)measured - predicted) > BW_TOLERANCE) {
+        BrLogError("RT", "bump witness: %s: measured shade %d but the composed frame predicts %.2f (tolerance %d).", c->name, measured,
+                   predicted, BW_TOLERANCE);
+        failures++;
+    }
+
+    return failures;
+}
+
+static int bw_chain_cases(bw_state *st)
+{
+    int failures = 0;
+
+    for(br_size_t i = 0; i < BR_ASIZE(bw_chains); ++i)
+        failures += bw_chain_case(st, &bw_chains[i]);
+
+    return failures;
+}
+
+/*
  * Every case above is a flat quad whose four vertices carry one frame, so the interpolated
  * tangent of the fragment is that frame's tangent and the interpolated normal is its normal: they
  * are perpendicular by construction, the projection changes nothing, and the cases above measure
@@ -1215,6 +1486,7 @@ static int bw_run(bw_state *st)
     failures += bw_mirror_case(st);
     failures += bw_twist_case(st);
     failures += bw_vertex_frame_case(st);
+    failures += bw_chain_cases(st);
 
     return failures;
 }
