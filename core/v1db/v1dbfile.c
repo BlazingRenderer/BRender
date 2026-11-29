@@ -231,14 +231,59 @@ static _FILE_STRUCT(br_vertex_tangent);
 /*
  * Write out an array of vertex tangents
  *
- * Only called for a model whose tangents are all writable - see ModelTangentsAreWritable().
+ * Writes a vertex with no usable frame as zeroes, and omits the chunk altogether for a
+ * model that carries no usable tangent at all.
  */
-static int FopWrite_VERTEX_TANGENT(br_datafile *df, br_vertex *vertices, int nvertices)
+static int FopWrite_VERTEX_TANGENT(br_datafile *df, const br_model *mp)
 {
-    df->prims->chunk_write(df, FID_VERTEX_TANGENT, df->prims->count_size(df) + nvertices * df->prims->struct_size(df, &br_vertex_tangent_F, NULL));
-    df->prims->count_write(df, nvertices);
+    const br_vertex *vp;
+    br_vertex       *copy;
+    const char      *mp_name   = mp->identifier != NULL ? mp->identifier : "(unnamed)";
+    int              nvertices = mp->nvertices;
+    int              i;
+    int              usable = 0;
+    int              bad    = -1;
 
-    DfStructWriteArray(df, &br_vertex_tangent_F, vertices, nvertices);
+    /*
+     * The chunk carries this format's own three-valued w, so a vertex with no frame is
+     * written as zeroes rather than dropped with the rest: a model may hold a supplied
+     * frame on some of its vertices and none on others, and the glTF writer's stricter
+     * rule is the format's, not ours.
+     */
+    copy = BrScratchAllocate(nvertices * sizeof(*copy));
+    BrMemCpy(copy, mp->vertices, nvertices * sizeof(*copy));
+
+    for(i = 0, vp = mp->vertices; i < nvertices; i++, vp++) {
+
+        br_boolean absent       = vp->t.v[W] == BR_FRACTION(0.0);
+        br_boolean usable_frame = (vp->t.v[W] == BR_FRACTION(1.0) || vp->t.v[W] == BR_FRACTION(-1.0)) && isfinite(vp->t.v[X]) &&
+                                  isfinite(vp->t.v[Y]) && isfinite(vp->t.v[Z]) &&
+                                  !(vp->t.v[X] == BR_FRACTION(0.0) && vp->t.v[Y] == BR_FRACTION(0.0) && vp->t.v[Z] == BR_FRACTION(0.0));
+
+        if(usable_frame) {
+            usable = 1;
+            continue;
+        }
+
+        BrMemSet(&copy[i].t, 0, sizeof(copy[i].t));
+
+        /* Absent is the ordinary case; a frame that is present and unusable is a caller's mistake. */
+        if(!absent && bad < 0)
+            bad = i;
+    }
+
+    if(bad >= 0)
+        BrLogWarn("V1DB", "model \"%s\": vertex %d has a tangent that cannot be written; it is saved as no tangent", mp_name, bad);
+
+    if(usable) {
+        df->prims->chunk_write(df, FID_VERTEX_TANGENT,
+                               df->prims->count_size(df) + nvertices * df->prims->struct_size(df, &br_vertex_tangent_F, NULL));
+        df->prims->count_write(df, nvertices);
+
+        DfStructWriteArray(df, &br_vertex_tangent_F, copy, nvertices);
+    }
+
+    BrScratchFree(copy);
 
     return 0;
 }
@@ -2206,57 +2251,6 @@ static int BR_CALLBACK PtrCompare(const void *a, const void *b)
         return 0;
 }
 
-/*
- * Whether every vertex of a model carries a tangent the file can hold - a w of exactly -1 or +1,
- * which is one of the two signs of a bitangent, over a finite, non-zero tangent.
- *
- * The chunk is all or nothing: a w of 0 means there is no usable tangent and is not a sign, so
- * there is nothing to write for that vertex, and the file has no way of saying 'no tangent here'
- * other than carrying no chunk at all. A model that fails this test is saved without its
- * tangents rather than failing the save or having the value repaired.
- *
- * A model that carries no tangents at all is the ordinary case - every model saved before this
- * chunk existed - so it is written without the chunk and without a warning. The warning is for
- * data that is present and cannot be written, which is a caller's mistake and worth naming.
- */
-static int ModelTangentsAreWritable(const br_model *mp)
-{
-    const br_vertex *vp;
-    const char      *why;
-    br_fraction      x, y, z;
-    int              i;
-    int              any = 0;
-
-    for(i = 0, vp = mp->vertices; i < mp->nvertices; i++, vp++)
-        if(vp->t.v[W] != BR_FRACTION(0.0) || vp->t.v[X] != BR_FRACTION(0.0) || vp->t.v[Y] != BR_FRACTION(0.0) || vp->t.v[Z] != BR_FRACTION(0.0)) {
-            any = 1;
-            break;
-        }
-
-    if(!any)
-        return 0;
-
-    for(i = 0, vp = mp->vertices; i < mp->nvertices; i++, vp++) {
-
-        x = vp->t.v[X];
-        y = vp->t.v[Y];
-        z = vp->t.v[Z];
-
-        if(vp->t.v[W] != BR_FRACTION(-1.0) && vp->t.v[W] != BR_FRACTION(1.0))
-            why = "its w is not -1 or +1";
-        else if(!isfinite(x) || !isfinite(y) || !isfinite(z) || (x == BR_FRACTION(0.0) && y == BR_FRACTION(0.0) && z == BR_FRACTION(0.0)))
-            why = "its tangent is not a finite, non-zero direction";
-        else
-            continue;
-
-        BrLogWarn("V1DB", "model \"%s\": vertex %d has no usable tangent (%s); the vertex tangents are not saved",
-                  mp->identifier ? mp->identifier : "(unnamed)", i, why);
-        return 0;
-    }
-
-    return 1;
-}
-
 static br_uint_32 BR_CALLBACK WriteModel(br_model *mp, br_datafile *df)
 {
     br_material **mindex;
@@ -2366,8 +2360,7 @@ static br_uint_32 BR_CALLBACK WriteModel(br_model *mp, br_datafile *df)
         if(mp->flags & BR_MODF_CUSTOM_NORMALS)
             FopWrite_VERTEX_NORMAL(df, mp->vertices, mp->nvertices);
 
-        if(ModelTangentsAreWritable(mp))
-            FopWrite_VERTEX_TANGENT(df, mp->vertices, mp->nvertices);
+        FopWrite_VERTEX_TANGENT(df, mp);
     }
 
     if(mp->nfaces) {
