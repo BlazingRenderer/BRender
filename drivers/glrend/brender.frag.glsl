@@ -90,13 +90,53 @@ bool orthonormalFrame(in vec3 dp1, in vec3 dp2, in vec2 duv1, in vec2 duv2, in v
 }
 
 /*
+ * Whether a mapping's linear part can be inverted, which is what carrying the height
+ * offset back to the colour map's co-ordinate and composing the vertex frame with the
+ * bump map's chain both need. It is not enough that the determinant is not zero: the
+ * reciprocal has to stay finite, and the mapping has to be conditioned enough that
+ * inverting it means something.
+ */
+bool bumpTransformInvertible(mat2 transform)
+{
+    float det = abs(determinant(transform));
+    float normSquared = dot(transform[0], transform[0]) + dot(transform[1], transform[1]);
+
+    /* inverse() may reciprocate the determinant before multiplying the adjugate. */
+    return det >= 1.17549435e-38 && !isinf(det) && det > 1e-4 * normSquared;
+}
+
+/*
+ * The linear part of the chain the bump map is sampled through: applyBump() samples at
+ * mapTransform(bumpMapTransform(surfaceUV)), so the bump map's own mapping acts first and
+ * the surface's second. This is the matrix a bump-co-ordinate is expressed in, and its
+ * inverse is what carries a model-space frame into it. Both mat2()s hold BRender's
+ * row-vector matrices transposed and a product of two transposed matrices is the transposed
+ * product, so what this returns is the transposed chain - which is the form the frame's
+ * composition takes.
+ */
+mat2 bumpChainLinear()
+{
+    return mat2(map_transform) * mat2(bump_map_transform);
+}
+
+/*
  * The shading normal's frame: the vertex's own tangent where the model supplied
- * one, and the mapping's orthonormal frame where it did not. The vertex tangent
- * is the mapping's +U direction under the model's own UVs, so it does not follow
- * the screen-space gradients of a tiled or affine-projected mapping - which is
- * also why a usable vertex frame needs nothing of the mapping here. Returns
- * false only where there is no usable frame at all, so that the normal is left
- * unperturbed there rather than perturbed through an arbitrary frame.
+ * one, and the mapping's orthonormal frame where it did not. Returns false only
+ * where there is no usable frame at all, so that the normal is left unperturbed
+ * there rather than perturbed through an arbitrary frame.
+ *
+ * br_vertex::t is the frame of the *model's* UV, and the map is not sampled there: a
+ * material that displaces its bump map samples it at the co-ordinate bumpChainLinear()
+ * names. The texel is a direction in the frame of that co-ordinate, so the vertex's two
+ * axes are carried back through the inverse of the chain:
+ *
+ *     [T_b, B_b] = [T_v, B_v] * inverse(bumpChainLinear())
+ *
+ * A translation or a positive uniform scale leaves that frame alone, a rotation turns it,
+ * a shear moves its two axes apart, and a reflection reverses the side of T_b that B_b
+ * falls on - which is why the handedness is taken from the composed pair (its sign) and
+ * not from the vertex's w. The mapping's derivatives are already the frame of the sampled
+ * co-ordinate; see orthonormalFrame().
  *
  * The derivatives are the caller's; see cotangentFrame().
  */
@@ -108,8 +148,14 @@ bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 dp1, in vec3 dp2, in
      * the vertex frame exactly when the interpolation is closer to a usable
      * vertex than to an unusable one; sign() rather than multiplying by w,
      * because a fraction is neither sign.
+     *
+     * The vertex frame is the model's own co-ordinate, which is the co-ordinate the map
+     * is sampled at only for UV_SOURCE_MODEL. An environment or procedural co-ordinate
+     * is generated from the fragment - the reflected eye or the position itself - so the
+     * vertex tangent describes nothing the texel is written in, and the mapping's
+     * derivatives are the only frame there is.
      */
-    if(abs(vertexTangent.w) <= 0.5)
+    if(abs(vertexTangent.w) <= 0.5 || uv_source != UV_SOURCE_MODEL)
         return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
 
     /*
@@ -119,6 +165,9 @@ bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 dp1, in vec3 dp2, in
      * carries along the interpolated normal skews the frame, tilting the sampled
      * normal out of the surface's tangent plane. Project the tangent into that
      * plane first, then validate what the projection leaves, then normalise it.
+     *
+     * The projection's result stays un-normalised until the chain is composed, so
+     * that the tangent is normalised once.
      */
     vec3  t             = vertexTangent.xyz - n * dot(n, vertexTangent.xyz);
     float lengthSquared = dot(t, t);
@@ -126,9 +175,33 @@ bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 dp1, in vec3 dp2, in
     if(!(lengthSquared > 0.0) || isinf(lengthSquared))
         return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
 
-    t *= inversesqrt(lengthSquared);
+    mat2 chain = bumpChainLinear();
 
-    frame = mat3(t, cross(n, t) * sign(vertexTangent.w), n);
+    if(!bumpTransformInvertible(chain))
+        return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
+
+    /*
+     * The inverse's first column carries T_v and B_v onto the bump map's +U axis and its
+     * second onto +V. B_v is the side of T_v that the vertex's w picks out.
+     */
+    mat2 inverseChain    = inverse(chain);
+    vec3 vertexBitangent = cross(n, t) * sign(vertexTangent.w);
+    vec3 frameTangent    = t * inverseChain[0].x + vertexBitangent * inverseChain[0].y;
+    vec3 frameBitangent  = t * inverseChain[1].x + vertexBitangent * inverseChain[1].y;
+
+    float frameLengthSquared = dot(frameTangent, frameTangent);
+
+    if(!(frameLengthSquared > 0.0) || isinf(frameLengthSquared))
+        return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
+
+    frameTangent *= inversesqrt(frameLengthSquared);
+
+    /*
+     * B is cross(n, T) again rather than the second axis the chain gave: a sheared chain
+     * turns the tangent and leaves the frame a unit frame, so the texel keeps its angle
+     * off the normal and only its axes turn. The composed pair only supplies the side.
+     */
+    frame = mat3(frameTangent, cross(n, frameTangent) * sign(dot(cross(n, frameTangent), frameBitangent)), n);
     return true;
 }
 
@@ -318,15 +391,6 @@ vec2 bumpOffsetToSurfaceUV(in vec2 offset)
     return map_linear * inverse(bump_linear) * inverse(map_linear) * offset;
 }
 
-bool bumpTransformInvertible(mat2 transform)
-{
-    float det = abs(determinant(transform));
-    float normSquared = dot(transform[0], transform[0]) + dot(transform[1], transform[1]);
-
-    /* inverse() may reciprocate the determinant before multiplying the adjugate. */
-    return det >= 1.17549435e-38 && !isinf(det) && det > 1e-4 * normSquared;
-}
-
 void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
 {
     /*
@@ -372,9 +436,9 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
 
     /*
      * The shading normal needs a frame, not an invertible mapping: the vertex's
-     * own tangent where the model supplied one, and the mapping's derivative
-     * frame only where it did not, so degenerate UVs cost the offset and not the
-     * bump.
+     * own tangent where the model supplied one and the co-ordinate is the model's
+     * own, and the mapping's derivative frame everywhere else, so degenerate UVs
+     * cost the offset and not the bump.
      */
     if(shading_mode == SHADING_MODE_PHONG && bump_scale != 0.0) {
         mat3 unitFrame;
