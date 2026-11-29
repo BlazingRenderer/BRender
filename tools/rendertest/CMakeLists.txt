@@ -16,6 +16,10 @@ add_executable(rendertest
         materialwitness.h
         parallaxwitness.c
         parallaxwitness.h
+        tangentwitness.c
+        tangentwitness.h
+        tangentdatawitness.c
+        tangentdatawitness.h
         vkwitness.c
         vkwitness.h
         wfwitness.c
@@ -275,6 +279,29 @@ if (BUILD_TESTING)
                          ENVIRONMENT "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=true")
 
     #
+    # The tangent-weld witness (main.c --tangent-witness). Welding is what decides which source
+    # vertices share one prepared vertex, and a supplied frame is part of a vertex's identity: a
+    # model welded too far carries one triangle's frame on another's vertex, which shades
+    # plausibly and shows in no picture and in no stored frame. The witness builds its models
+    # through the public API and asserts on the prepared groups - the DDI's struct v11model,
+    # reached through br_model::prepared - against the frame each case's geometry names, so it is
+    # a self-check with nothing to bless. Nothing is drawn, and it needs no device of its own;
+    # both front screens run it because that is how every witness here is registered.
+    #
+    # The tangent-data witness (--tangent-data-witness) is the other end of the same data: glTF's
+    # rule that a TANGENT is ignored where the primitive supplies no NORMAL, and the native chunk
+    # carrying a frame on some vertices and none on others. Both load and save through files in
+    # the memory filesystem, so neither touches the disk.
+    #
+    add_test(NAME "tangw-glrend" COMMAND rendertest --tangent-witness --device glrend)
+    set_tests_properties("tangw-glrend" PROPERTIES
+                         ENVIRONMENT "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=true")
+
+    add_test(NAME "tdw-glrend" COMMAND rendertest --tangent-data-witness --device glrend)
+    set_tests_properties("tdw-glrend" PROPERTIES
+                         ENVIRONMENT "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=true")
+
+    #
     # The wireframe witness (main.c --wireframe-witness). The corpus cannot tell
     # BR_RSTYLE_WIREFRAME from BR_RSTYLE_EDGES - its fixtures are glTF files, and no glTF
     # path carries br_face::flags, so both styles draw the same edges there - and the choice
@@ -335,6 +362,19 @@ if (BUILD_TESTING)
 
         add_test(NAME "bumpw-vkrend" COMMAND rendertest --vulkan --bump-witness)
         set_tests_properties("bumpw-vkrend" PROPERTIES
+                             ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+
+        #
+        # The two tangent witnesses again, on the Vulkan front screen. They draw nothing, so this
+        # is the same assertions through the other front screen rather than a second measurement;
+        # it is registered for the reason the parallax and bump witnesses are.
+        #
+        add_test(NAME "tangw-vkrend" COMMAND rendertest --vulkan --tangent-witness)
+        set_tests_properties("tangw-vkrend" PROPERTIES
+                             ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+
+        add_test(NAME "tdw-vkrend" COMMAND rendertest --vulkan --tangent-data-witness)
+        set_tests_properties("tdw-vkrend" PROPERTIES
                              ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
 
         #

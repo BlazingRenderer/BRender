@@ -42,6 +42,8 @@
 #include "pmwitness.h"
 #include "parallaxwitness.h"
 #include "materialwitness.h"
+#include "tangentwitness.h"
+#include "tangentdatawitness.h"
 #include "wfwitness.h"
 
 /* ------------------------------------------------------------------ */
@@ -121,29 +123,31 @@ typedef const unsigned char *(*rt_pfn_GetString)(unsigned int);
  * The frame size is not here: every stored entry is RT_WIDTHxRT_HEIGHT and the
  * keys name their size, so there is only one.
  */
-static const char *rt_cfg_device           = "glrend";
-static br_uint_8   rt_cfg_pm_type          = BR_PMT_MAX; /* BR_PMT_MAX: none asked for */
-static int         rt_cfg_bpp_set          = 0;
-static int         rt_cfg_vulkan           = 0;
-static int         rt_cfg_no_depth         = 0;
-static int         rt_cfg_warmup           = 2;
-static int         rt_cfg_bless            = 0;
-static int         rt_cfg_env_witness      = 0;
-static int         rt_cfg_mip_witness      = 0;
-static int         rt_cfg_ms_witness       = 0;
-static int         rt_cfg_2d_witness       = 0;
-static int         rt_cfg_pm_witness       = 0;
-static int         rt_cfg_parallax_witness = 0;
-static int         rt_cfg_bump_witness     = 0;
-static int         rt_cfg_material_witness = 0;
-static int         rt_cfg_wf_witness       = 0;
-static int         rt_env_witness_done     = 0;
-static int         rt_cfg_vk_witness       = 0;
-static int         rt_vk_witness_done      = 0;
-static const char *rt_cfg_reference        = RT_REFERENCE_DEFAULT;
-static const char *rt_cfg_ref_driver       = NULL; /* reference driver token; NULL: this binary's own */
-static const char *rt_cfg_scene_dir        = RT_SCENE_DIR_DEFAULT;
-static char        rt_cfg_ppm_dir[512]     = "";
+static const char *rt_cfg_device               = "glrend";
+static br_uint_8   rt_cfg_pm_type              = BR_PMT_MAX; /* BR_PMT_MAX: none asked for */
+static int         rt_cfg_bpp_set              = 0;
+static int         rt_cfg_vulkan               = 0;
+static int         rt_cfg_no_depth             = 0;
+static int         rt_cfg_warmup               = 2;
+static int         rt_cfg_bless                = 0;
+static int         rt_cfg_env_witness          = 0;
+static int         rt_cfg_mip_witness          = 0;
+static int         rt_cfg_ms_witness           = 0;
+static int         rt_cfg_2d_witness           = 0;
+static int         rt_cfg_pm_witness           = 0;
+static int         rt_cfg_parallax_witness     = 0;
+static int         rt_cfg_bump_witness         = 0;
+static int         rt_cfg_tangent_witness      = 0;
+static int         rt_cfg_tangent_data_witness = 0;
+static int         rt_cfg_material_witness     = 0;
+static int         rt_cfg_wf_witness           = 0;
+static int         rt_env_witness_done         = 0;
+static int         rt_cfg_vk_witness           = 0;
+static int         rt_vk_witness_done          = 0;
+static const char *rt_cfg_reference            = RT_REFERENCE_DEFAULT;
+static const char *rt_cfg_ref_driver           = NULL; /* reference driver token; NULL: this binary's own */
+static const char *rt_cfg_scene_dir            = RT_SCENE_DIR_DEFAULT;
+static char        rt_cfg_ppm_dir[512]         = "";
 static const char *rt_cfg_scenes[RT_MAX_SCENES];
 static int         rt_cfg_nscenes = 0;
 
@@ -2227,6 +2231,25 @@ static int rt_run(rt_demo *demo)
         return g_failed;
     }
 
+    /*
+     * The two tangent witnesses are preparations rather than frames: nothing is drawn, and
+     * the model's prepared data is what they assert on. The renderer is ended first for that
+     * reason - BrModelUpdate would otherwise build a stored model from the prepared one and
+     * release it when the renderer's copy does not share it.
+     */
+    if(rt_cfg_tangent_witness || rt_cfg_tangent_data_witness) {
+        BrRendererEnd();
+
+        if(rt_cfg_tangent_witness && rt_tangent_witness_run(demo) != BRE_OK)
+            g_failed = 1;
+
+        if(rt_cfg_tangent_data_witness && rt_tangent_data_witness_run(demo) != BRE_OK)
+            g_failed = 1;
+
+        printf("RT result=%s failures=%d\n", g_failed ? "FAIL" : "PASS", g_failed ? 1 : 0);
+        return g_failed;
+    }
+
     if(rt_cfg_wf_witness) {
         BrRendererEnd();
 
@@ -2653,30 +2676,32 @@ static int rt_list_scene_dir(const char *dir)
 /* The command line.                                                  */
 /* ------------------------------------------------------------------ */
 
-#define ARGDEF_DEVICE           301
-#define ARGDEF_BPP              302
-#define ARGDEF_NO_DEPTH         303
-#define ARGDEF_VULKAN           304
-#define ARGDEF_WARMUP           305
-#define ARGDEF_SCENE_DIR        306
-#define ARGDEF_REFERENCE        307
-#define ARGDEF_REFERENCE_DRIVER 308
-#define ARGDEF_PPM_DIR          309
-#define ARGDEF_BLESS            310
-#define ARGDEF_ENV_WITNESS      311
-#define ARGDEF_VK_WITNESS       312
-#define ARGDEF_LIST             313
-#define ARGDEF_LIST_SCENE_DIR   314
-#define ARGDEF_HELP             315
-#define ARGDEF_2D_WITNESS       316
+#define ARGDEF_DEVICE               301
+#define ARGDEF_BPP                  302
+#define ARGDEF_NO_DEPTH             303
+#define ARGDEF_VULKAN               304
+#define ARGDEF_WARMUP               305
+#define ARGDEF_SCENE_DIR            306
+#define ARGDEF_REFERENCE            307
+#define ARGDEF_REFERENCE_DRIVER     308
+#define ARGDEF_PPM_DIR              309
+#define ARGDEF_BLESS                310
+#define ARGDEF_ENV_WITNESS          311
+#define ARGDEF_VK_WITNESS           312
+#define ARGDEF_LIST                 313
+#define ARGDEF_LIST_SCENE_DIR       314
+#define ARGDEF_HELP                 315
+#define ARGDEF_2D_WITNESS           316
 
-#define ARGDEF_PM_WITNESS       317
-#define ARGDEF_WF_WITNESS       318
-#define ARGDEF_MIP_WITNESS      319
-#define ARGDEF_MS_WITNESS       322
-#define ARGDEF_PARALLAX_WITNESS 320
-#define ARGDEF_MATERIAL_WITNESS 321
-#define ARGDEF_BUMP_WITNESS     323
+#define ARGDEF_PM_WITNESS           317
+#define ARGDEF_WF_WITNESS           318
+#define ARGDEF_MIP_WITNESS          319
+#define ARGDEF_MS_WITNESS           322
+#define ARGDEF_PARALLAX_WITNESS     320
+#define ARGDEF_MATERIAL_WITNESS     321
+#define ARGDEF_BUMP_WITNESS         323
+#define ARGDEF_TANGENT_WITNESS      324
+#define ARGDEF_TANGENT_DATA_WITNESS 325
 
 /* Laid out as a grid so the set reads as one list; held out of clang-format. */
 // clang-format off
@@ -2699,6 +2724,8 @@ static const struct parg_option rt_argdefs[] = {
     {.name = "ms-witness",       .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_MS_WITNESS      },
     {.name = "parallax-witness", .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_PARALLAX_WITNESS},
     {.name = "bump-witness",     .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_BUMP_WITNESS    },
+    {.name = "tangent-witness",  .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_TANGENT_WITNESS },
+    {.name = "tangent-data-witness", .has_arg = PARG_NOARG, .flag = NULL, .val = ARGDEF_TANGENT_DATA_WITNESS},
     {.name = "material-witness", .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_MATERIAL_WITNESS},
     {.name = "vk-witness",       .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_VK_WITNESS      },
     {.name = "list",             .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_LIST            },
@@ -2836,6 +2863,14 @@ static rt_parse rt_parse_args(int argc, char *const *argv)
                 rt_cfg_bump_witness = 1;
                 break;
 
+            case ARGDEF_TANGENT_WITNESS:
+                rt_cfg_tangent_witness = 1;
+                break;
+
+            case ARGDEF_TANGENT_DATA_WITNESS:
+                rt_cfg_tangent_data_witness = 1;
+                break;
+
             case ARGDEF_MATERIAL_WITNESS:
                 rt_cfg_material_witness = 1;
                 break;
@@ -2904,11 +2939,16 @@ static void rt_usage(FILE *out, const char *argv0)
             "                     run the parallax offset witness and exit\n"
             "  --bump-witness\n"
             "                     run the shading-normal witness and exit\n"
+            "  --tangent-witness\n"
+            "                     run the vertex-tangent welding witness and exit\n"
+            "  --tangent-data-witness\n"
+            "                     run the tangent import and round-trip witness and exit\n"
             "  --material-witness\n"
             "                     run the material round-trip witness and exit\n"
             "  --wireframe-witness\n"
             "                     run the wireframe witness and exit\n"
-            "  --vulkan           use a vkrend front screen for --vk-witness, --parallax-witness or --bump-witness\n"
+            "  --vulkan           use a vkrend front screen for --vk-witness, --parallax-witness, --bump-witness\n"
+            "                     or either tangent witness\n"
             "  --vk-witness       run the vkrend witness and exit\n"
             "  -l, --list         list the scenes and exit\n"
             "  --list-scene-dir <dir>\n"
@@ -2964,10 +3004,11 @@ int main(int argc, char **argv)
     if(rt_cfg_vk_witness)
         rt_cfg_vulkan = 1;
 
-    if(rt_cfg_vulkan && !rt_cfg_vk_witness && !rt_cfg_parallax_witness && !rt_cfg_bump_witness && !rt_cfg_ms_witness) {
-        fprintf(
-            stderr,
-            "--vulkan needs --vk-witness, --parallax-witness or --bump-witness: the fixture corpus cannot run on a Vulkan front screen\n");
+    if(rt_cfg_vulkan && !rt_cfg_vk_witness && !rt_cfg_parallax_witness && !rt_cfg_bump_witness && !rt_cfg_ms_witness &&
+       !rt_cfg_tangent_witness && !rt_cfg_tangent_data_witness) {
+        fprintf(stderr,
+                "--vulkan needs --vk-witness, --parallax-witness, --bump-witness or one of the tangent witnesses: the fixture corpus "
+                "cannot run on a Vulkan front screen\n");
         return 2;
     }
 
