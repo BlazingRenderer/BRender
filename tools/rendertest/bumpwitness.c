@@ -73,6 +73,10 @@
  * bump normal is the bump-UV frame; they only coincide for a similarity, and
  * making them differ is issue #92, not a shading-frame defect. See the commit
  * body.
+ *
+ * Three cases then ask the *vertex* frame questions the mapping's own frame
+ * cannot answer, and they are the second half of the witness: see "The vertex
+ * frame" below for the case list and what each predicts.
  */
 #include <math.h>
 #include <stdio.h>
@@ -104,6 +108,7 @@ typedef enum bw_texel {
     BW_TEXEL_IDENTITY, /* the tilt the identity chart carries */
     BW_TEXEL_MIRRORED, /* the same physical tilt written in the mirrored chart */
     BW_TEXEL_NEUTRAL,  /* straight up: (128, 128, 255) */
+    BW_TEXEL_TWISTED,  /* almost entirely along +X, for the twisted patch: (215, 140, 130) */
 } bw_texel;
 
 /* What a case's shade is expected to be. */
@@ -158,6 +163,16 @@ static const br_uint_8 bw_normal_identity[3] = {210, 160, 200};
 static const br_uint_8 bw_normal_neutral[3] = {128, 128, 255};
 
 /*
+ * Two fifths of a turn from the face normal, almost all of it along +X: 2 * c/255 - 1 is
+ * (0.686, 0.098, 0.020) and the normalise leaves (0.990, 0.141, 0.029) after the 8-bit
+ * rounding. A texel this close to the tangent axis is what makes the twisted patch's case
+ * sensitive to the *direction* the frame's first column ends up with, and not only to its
+ * length: on that patch the interpolated tangent is 16 degrees out of the tangent plane, and
+ * a frame built from it without the projection moves the shade by ninety steps.
+ */
+static const br_uint_8 bw_normal_twisted[3] = {215, 140, 130};
+
+/*
  * The cases, in the order they are rendered and reported. Every mapping is
  * exact, so a rank-deficient one is exactly rank deficient and the frames that
  * are meant to be unit are unit to the bit, which is what lets each prediction
@@ -181,6 +196,7 @@ typedef struct bw_state {
     br_pixelmap *map_identity;
     br_pixelmap *map_mirrored;
     br_pixelmap *map_neutral;
+    br_pixelmap *map_twisted;
     br_actor    *world;
     br_actor    *camera;
     br_actor    *actor;
@@ -188,6 +204,8 @@ typedef struct bw_state {
     br_camera   *camera_data;
     br_material *material;
     br_model    *models[BR_ASIZE(bw_cases)];
+    br_model    *model_twist;
+    br_model    *model_degenerate;
     br_vector3   light_dir;
 } bw_state;
 
@@ -215,6 +233,9 @@ static void bw_texel_rgb(bw_texel texel, br_uint_8 rgb[3])
         case BW_TEXEL_NEUTRAL:
             memcpy(rgb, bw_normal_neutral, 3);
             break;
+        case BW_TEXEL_TWISTED:
+            memcpy(rgb, bw_normal_twisted, 3);
+            break;
     }
 }
 
@@ -227,6 +248,8 @@ static br_pixelmap *bw_texel_map(const bw_state *st, bw_texel texel)
             return st->map_mirrored;
         case BW_TEXEL_NEUTRAL:
             return st->map_neutral;
+        case BW_TEXEL_TWISTED:
+            return st->map_twisted;
     }
 
     return NULL;
@@ -386,6 +409,172 @@ static br_model *bw_build_model(br_material *material, const bw_case *c, const c
     return model;
 }
 
+/*
+ * The vertex frame
+ *
+ * The cases above supply the frame the mapping names, so the vertex path and the mapping's
+ * fallback frame there hold the same three directions and only the shader's choice between them
+ * can be measured. These three ask the vertex frame what the mapping cannot answer:
+ *
+ *   mirrored-actor  the witness's own identity quad under diag(-1, 1, 1). A mirror reverses the
+ *                   winding and, because cross(A*N, A*T) is det(A) times the image of
+ *                   cross(N, T), the bitangent's side with it. A w carried across the transform
+ *                   unchanged puts the bitangent on the wrong side and the shade is the mirror
+ *                   image of the right one - 21 where the mirrored frame predicts 108.
+ *   twisted-patch   four corners of p(u, v) = (2u, 2v, 3.5 - 2.5uv - 2v^2), whose frame the
+ *                   mapping names and which differs from corner to corner. A fragment between
+ *                   them interpolates the corners' tangents and normals, and the interpolated
+ *                   pair is not perpendicular: what the interpolated tangent carries along the
+ *                   interpolated normal skews the frame. The prediction is taken at the probe's
+ *                   own barycentric position in the triangle that covers it, through the tangent
+ *                   projected into the tangent plane. Every case in the table above is flat, and
+ *                   every vertex of a flat quad carries one frame, so the projection is a no-op
+ *                   there, which bw_flat_skew_check() states as a number.
+ *   vertex-frame    a quad whose mapping has no area at all and whose vertices supply the frame
+ *                   (1, 0, 0) with w = +1. The mapping cannot give the shader a frame, so the
+ *                   vertex's is the only one there is: without it the normal is left unperturbed
+ *                   and the shade is 189 rather than the frame's 218.
+ *
+ * All three predict from the geometry, as the cases above do, and none of them needs a stored
+ * frame.
+ */
+
+/* One corner of a quad: what the model holds for it, and what the vertex claims. */
+typedef struct bw_corner {
+    double p[3];  /* position, world units */
+    double uv[2]; /* mapping co-ordinate */
+    double n[3];  /* the vertex's shading normal, unit length */
+    double t[3];  /* the vertex's tangent, unit length */
+    double w;     /* the sign of its bitangent, +1 or -1 */
+} bw_corner;
+
+/* A quad from four explicit corners, wound (0, 1, 2) and (0, 2, 3). */
+static br_model *bw_build_corners(br_material *material, const char *name, const bw_corner corners[4])
+{
+    br_model *model = BrModelAllocate(name, 4, 2);
+
+    if(model == NULL)
+        return NULL;
+
+    for(int i = 0; i < 4; ++i) {
+        br_vertex *v = &model->vertices[i];
+
+        BrVector3SetFloat(&v->p, (float)corners[i].p[0], (float)corners[i].p[1], (float)corners[i].p[2]);
+        v->map.v[0] = BR_SCALAR(corners[i].uv[0]);
+        v->map.v[1] = BR_SCALAR(corners[i].uv[1]);
+        v->n.v[0]   = BrScalarToFraction(BR_SCALAR(corners[i].n[0]));
+        v->n.v[1]   = BrScalarToFraction(BR_SCALAR(corners[i].n[1]));
+        v->n.v[2]   = BrScalarToFraction(BR_SCALAR(corners[i].n[2]));
+        v->t.v[0]   = BrScalarToFraction(BR_SCALAR(corners[i].t[0]));
+        v->t.v[1]   = BrScalarToFraction(BR_SCALAR(corners[i].t[1]));
+        v->t.v[2]   = BrScalarToFraction(BR_SCALAR(corners[i].t[2]));
+        v->t.v[3]   = BrScalarToFraction(BR_SCALAR(corners[i].w));
+    }
+
+    model->faces[0].vertices[0] = 0;
+    model->faces[0].vertices[1] = 1;
+    model->faces[0].vertices[2] = 2;
+    model->faces[0].material    = material;
+
+    model->faces[1].vertices[0] = 0;
+    model->faces[1].vertices[1] = 2;
+    model->faces[1].vertices[2] = 3;
+    model->faces[1].material    = material;
+
+    model->flags |= BR_MODF_CUSTOM_NORMALS | BR_MODF_CUSTOM_TANGENTS;
+    BrModelUpdate(model, BR_MODU_ALL);
+    return model;
+}
+
+/*
+ * The twisted patch. Its frame is the mapping's own - the tangent is dP/du and the bitangent's
+ * side is whichever side dP/dv falls on - so what the case measures is the interpolation between
+ * four frames that genuinely differ, not a frame that was written down.
+ */
+#define BW_TWIST_SPAN 2.0    /* half-width in u and v, world units */
+#define BW_TWIST_Z0   3.5    /* height at the centre */
+#define BW_TWIST_ZUV  (-2.5) /* the u*v term: the twist */
+#define BW_TWIST_ZVV  (-2.0) /* the v*v term: the bend */
+#define BW_TWIST_DX   64     /* probe column, pixels right of the frame centre */
+
+static void bw_twist_corner(int i, bw_corner *out)
+{
+    static const double us[4] = {-1.0, 1.0, 1.0, -1.0};
+    static const double vs[4] = {-1.0, -1.0, 1.0, 1.0};
+    const double        u = us[i], v = vs[i];
+    const double        dpdu[3] = {BW_TWIST_SPAN, 0.0, BW_TWIST_ZUV * v};
+    const double        dpdv[3] = {0.0, BW_TWIST_SPAN, BW_TWIST_ZUV * u + 2.0 * BW_TWIST_ZVV * v};
+    double              cross[3];
+    double              length;
+
+    out->p[0]  = BW_TWIST_SPAN * u;
+    out->p[1]  = BW_TWIST_SPAN * v;
+    out->p[2]  = BW_TWIST_Z0 + BW_TWIST_ZUV * u * v + BW_TWIST_ZVV * v * v;
+    out->uv[0] = u;
+    out->uv[1] = v;
+
+    /* n is the surface normal and t the mapping's +u direction, both unit length. */
+    cross[0] = dpdu[1] * dpdv[2] - dpdu[2] * dpdv[1];
+    cross[1] = dpdu[2] * dpdv[0] - dpdu[0] * dpdv[2];
+    cross[2] = dpdu[0] * dpdv[1] - dpdu[1] * dpdv[0];
+    length   = sqrt(cross[0] * cross[0] + cross[1] * cross[1] + cross[2] * cross[2]);
+    for(int k = 0; k < 3; ++k)
+        out->n[k] = cross[k] / length;
+
+    length = sqrt(dpdu[0] * dpdu[0] + dpdu[1] * dpdu[1] + dpdu[2] * dpdu[2]);
+    for(int k = 0; k < 3; ++k)
+        out->t[k] = dpdu[k] / length;
+
+    /* The bitangent's side: cross(n, t) has to fall on dP/dv's side, as in bw_build_model(). */
+    cross[0] = out->n[1] * out->t[2] - out->n[2] * out->t[1];
+    cross[1] = out->n[2] * out->t[0] - out->n[0] * out->t[2];
+    cross[2] = out->n[0] * out->t[1] - out->n[1] * out->t[0];
+    out->w   = cross[0] * dpdv[0] + cross[1] * dpdv[1] + cross[2] * dpdv[2] < 0.0 ? -1.0 : 1.0;
+}
+
+static br_model *bw_build_patch(br_material *material, const char *name)
+{
+    bw_corner corners[4];
+
+    for(int i = 0; i < 4; ++i)
+        bw_twist_corner(i, &corners[i]);
+
+    return bw_build_corners(material, name, corners);
+}
+
+/*
+ * The degenerate-UV quad: a mapping with no area, so nothing in it names a direction, and a frame
+ * on every vertex that does. The tangent is +X and w is +1, so the bitangent is +Y and the texel
+ * is put through the world axes themselves.
+ */
+static br_model *bw_build_degenerate(br_material *material, const char *name)
+{
+    static const double xy[4][2] = {
+        {-1, -1},
+        {1,  -1},
+        {1,  1 },
+        {-1, 1 }
+    };
+    bw_corner corners[4];
+
+    for(int i = 0; i < 4; ++i) {
+        corners[i].p[0]  = (double)BW_QUAD * xy[i][0];
+        corners[i].p[1]  = (double)BW_QUAD * xy[i][1];
+        corners[i].p[2]  = 0.0;
+        corners[i].uv[0] = 0.5;
+        corners[i].uv[1] = 0.5;
+        corners[i].n[0]  = 0.0;
+        corners[i].n[1]  = 0.0;
+        corners[i].n[2]  = 1.0;
+        corners[i].t[0]  = 1.0;
+        corners[i].t[1]  = 0.0;
+        corners[i].t[2]  = 0.0;
+        corners[i].w     = 1.0;
+    }
+
+    return bw_build_corners(material, name, corners);
+}
+
 static br_error bw_build(bw_state *st, br_pixelmap *screen)
 {
     static char primitive_heap[256 * 1024];
@@ -413,7 +602,8 @@ static br_error bw_build(bw_state *st, br_pixelmap *screen)
     st->map_identity = bw_make_map(BR_COLOUR_RGBA(bw_normal_identity[0], bw_normal_identity[1], bw_normal_identity[2], 0));
     st->map_mirrored = bw_make_map(BR_COLOUR_RGBA(255 - bw_normal_identity[0], bw_normal_identity[1], bw_normal_identity[2], 0));
     st->map_neutral  = bw_make_map(BR_COLOUR_RGBA(bw_normal_neutral[0], bw_normal_neutral[1], bw_normal_neutral[2], 0));
-    if(st->colour_map == NULL || st->map_identity == NULL || st->map_mirrored == NULL || st->map_neutral == NULL) {
+    st->map_twisted  = bw_make_map(BR_COLOUR_RGBA(bw_normal_twisted[0], bw_normal_twisted[1], bw_normal_twisted[2], 0));
+    if(st->colour_map == NULL || st->map_identity == NULL || st->map_mirrored == NULL || st->map_neutral == NULL || st->map_twisted == NULL) {
         BrLogError("RT", "bump witness: could not allocate a map.");
         return BRE_FAIL;
     }
@@ -449,6 +639,12 @@ static br_error bw_build(bw_state *st, br_pixelmap *screen)
             BrLogError("RT", "bump witness: could not build the %s model.", bw_cases[i].name);
             return BRE_FAIL;
         }
+    }
+
+    if((st->model_twist = bw_build_patch(st->material, "rendertest-bump-witness-twist")) == NULL ||
+       (st->model_degenerate = bw_build_degenerate(st->material, "rendertest-bump-witness-vertex-frame")) == NULL) {
+        BrLogError("RT", "bump witness: could not build the vertex-frame models.");
+        return BRE_FAIL;
     }
 
     st->world               = BrActorAllocate(BR_ACTOR_NONE, NULL);
@@ -568,9 +764,14 @@ static br_error bw_render(bw_state *st, br_model *model, br_pixelmap *bump_map)
 }
 
 /* The green channel: the shade is grey, so any channel is the diffuse term. */
+static int bw_probe_at(bw_state *st, int x, int y)
+{
+    return (int)BR_GRN(BrPixelmapPixelGet(st->frame, x, y));
+}
+
 static int bw_probe(bw_state *st)
 {
-    return (int)BR_GRN(BrPixelmapPixelGet(st->frame, BW_SIZE / 2, BW_SIZE / 2));
+    return bw_probe_at(st, BW_SIZE / 2, BW_SIZE / 2);
 }
 
 static br_boolean bw_coverage(bw_state *st)
@@ -606,6 +807,356 @@ static int bw_uniform_interior(bw_state *st, double predicted, const char *name)
         }
 
     return 0;
+}
+
+/*
+ * The shade a frame and a texel predict: the texel's three components in the frame t, b, n,
+ * normalised, against the directional light. The frame is passed in by column so a case can
+ * hand it a frame it mirrored or interpolated itself.
+ */
+static double bw_frame_shade(const bw_state *st, const double t[3], const double b[3], const double n[3], const br_uint_8 rgb[3])
+{
+    br_vector3 ts, normal, sum, term;
+    double     dot;
+
+    bw_decode(rgb, &ts);
+    BrVector3SetFloat(&normal, (float)n[0], (float)n[1], (float)n[2]);
+
+    BrVector3SetFloat(&sum, (float)t[0], (float)t[1], (float)t[2]);
+    BrVector3Scale(&sum, &sum, ts.v[0]);
+    BrVector3SetFloat(&term, (float)b[0], (float)b[1], (float)b[2]);
+    BrVector3Scale(&term, &term, ts.v[1]);
+    BrVector3Add(&sum, &sum, &term);
+    BrVector3Scale(&term, &normal, ts.v[2]);
+    BrVector3Add(&sum, &sum, &term);
+    BrVector3Normalise(&sum, &sum);
+
+    dot = BrScalarToFloat(BrVector3Dot(&sum, &st->light_dir));
+    if(dot < 0.0)
+        dot = 0.0;
+    if(dot > 1.0)
+        dot = 1.0;
+
+    return dot * 255.0;
+}
+
+/*
+ * The mirrored actor. The quad is the identity case's own - the model bw_cases[0] builds, whose
+ * mapping names t = +X against n = +Z with w = +1 - drawn under diag(-1, 1, 1).
+ *
+ * The prediction mirrors the frame column for column, which is what the shader has to
+ * reconstruct: t and b are directions in the surface and take the transform, n takes the normal
+ * matrix (the same matrix here, the mirror being its own inverse), and b is w * cross(n, t) with
+ * w negated because cross(A*N, A*T) is det(A) times the image of cross(N, T) and det(A) is -1.
+ * The witness's material is made two-sided for this case first: a mirror reverses the winding, and
+ * a one-sided material would cull the quad rather than shade it.
+ */
+static int bw_mirror_case(bw_state *st)
+{
+    const bw_mapping *mapping = &bw_cases[0].mapping; /* the identity chart, the surface models[0] draws */
+    br_matrix34       mirror;
+    br_vector3        dpdu, dpdv, n = BR_VECTOR3(0.0, 0.0, 1.0), t, b, term;
+    double            t_local[3], b_local[3], n_local[3];
+    double            tm[3], bm[3], nm[3], b_unflipped[3];
+    double            predicted, unflipped;
+    int               measured;
+
+    /* The chart's own frame: the mapping's +U direction, and the side dP/dv falls on. */
+    if(!bw_derivatives(mapping, &dpdu, &dpdv)) {
+        BrLogError("RT", "bump witness: mirrored-actor: the case it mirrors names no frame.");
+        return 1;
+    }
+
+    BrVector3Scale(&term, &n, BrVector3Dot(&dpdu, &n));
+    BrVector3Sub(&t, &dpdu, &term);
+    BrVector3Normalise(&t, &t);
+    BrVector3Cross(&b, &n, &t);
+    BrVector3Scale(&b, &b, BrVector3Dot(&b, &dpdv) < BR_SCALAR(0.0) ? BR_SCALAR(-1.0) : BR_SCALAR(1.0));
+
+    for(int i = 0; i < 3; ++i) {
+        t_local[i] = BrScalarToFloat(t.v[i]);
+        b_local[i] = BrScalarToFloat(b.v[i]);
+        n_local[i] = BrScalarToFloat(n.v[i]);
+    }
+
+    BrMatrix34Identity(&mirror);
+    mirror.m[0][0] = BR_SCALAR(-1.0);
+
+    /* The mirror is a sign flip on x for every column of the frame. */
+    for(int i = 0; i < 3; ++i) {
+        tm[i] = mirror.m[0][i] == BR_SCALAR(0.0) ? t_local[i] : -t_local[i];
+        bm[i] = mirror.m[0][i] == BR_SCALAR(0.0) ? b_local[i] : -b_local[i];
+        nm[i] = mirror.m[0][i] == BR_SCALAR(0.0) ? n_local[i] : -n_local[i];
+
+        /* The same frame with w carried across the transform unchanged: the bitangent other side. */
+        b_unflipped[i] = -bm[i];
+    }
+
+    predicted = bw_frame_shade(st, tm, bm, nm, bw_normal_identity);
+    unflipped = bw_frame_shade(st, tm, b_unflipped, nm, bw_normal_identity);
+
+    if(fabs(predicted - unflipped) <= (double)BW_TOLERANCE) {
+        BrLogError("RT",
+                   "bump witness: mirrored-actor: the mirrored frame predicts %.2f and the unflipped one %.2f, so the case cannot "
+                   "see the handedness.",
+                   predicted, unflipped);
+        return 1;
+    }
+
+    st->actor->t.type  = BR_TRANSFORM_MATRIX34;
+    st->actor->t.t.mat = mirror;
+    st->material->flags |= BR_MATF_TWO_SIDED;
+    if(bw_render(st, st->models[0], st->map_identity) != BRE_OK) {
+        BrLogError("RT", "bump witness: mirrored-actor: could not render.");
+        st->material->flags &= ~BR_MATF_TWO_SIDED;
+        st->actor->t.type = BR_TRANSFORM_IDENTITY;
+        return 1;
+    }
+    st->material->flags &= ~BR_MATF_TWO_SIDED;
+    st->actor->t.type = BR_TRANSFORM_IDENTITY;
+
+    if(!bw_coverage(st)) {
+        BrLogError("RT", "bump witness: mirrored-actor: the scene drew nothing.");
+        return 1;
+    }
+
+    measured = bw_probe(st);
+    BrLogInfo("RT", "bump witness: %-14s predicted shade %3d, measured %3d; with w carried unchanged the frame would have predicted %3d.",
+              "mirrored-actor", (int)floor(predicted + 0.5), measured, (int)floor(unflipped + 0.5));
+
+    if(fabs((double)measured - predicted) > BW_TOLERANCE) {
+        BrLogError("RT", "bump witness: mirrored-actor: measured shade %d but the mirrored frame predicts %.2f (tolerance %d).", measured,
+                   predicted, BW_TOLERANCE);
+        return 1;
+    }
+
+    return 0;
+}
+
+/*
+ * The barycentric weights of a point in a triangle's own projection onto the xy plane, and
+ * whether the point is inside it. The camera looks down -Z with a parallel projection, so the
+ * pixel a point falls in is its xy position, and the rasteriser's interpolation between the
+ * corners is these weights.
+ */
+static br_boolean bw_barycentric(double px, double py, const bw_corner *a, const bw_corner *b, const bw_corner *c, double w[3])
+{
+    const double e0[2] = {b->p[0] - a->p[0], b->p[1] - a->p[1]};
+    const double e1[2] = {c->p[0] - a->p[0], c->p[1] - a->p[1]};
+    const double d[2]  = {px - a->p[0], py - a->p[1]};
+    const double det   = e0[0] * e1[1] - e0[1] * e1[0];
+    double       v, u;
+
+    if(det == 0.0)
+        return BR_FALSE;
+
+    v = (e1[1] * d[0] - e1[0] * d[1]) / det;
+    u = (e0[0] * d[1] - e0[1] * d[0]) / det;
+
+    w[0] = 1.0 - u - v;
+    w[1] = v;
+    w[2] = u;
+
+    return w[0] > 0.0 && w[1] > 0.0 && w[2] > 0.0 ? BR_TRUE : BR_FALSE;
+}
+
+/*
+ * The twisted patch. The probe is the centre of the pixel BW_TWIST_DX right of the frame centre,
+ * whose world position the parallel camera fixes: the pixel covers (BW_TWIST_DX) and
+ * (BW_TWIST_DX + 1) of BW_VIEW across BW_SIZE, so its centre is at
+ * (BW_TWIST_DX + 0.5) * BW_VIEW / BW_SIZE. The prediction interpolates the corners' normals and
+ * tangents with the weights that pixel has in the triangle that covers it, projects the
+ * interpolated tangent into the interpolated normal's plane, normalises it, and puts the texel
+ * through the frame that results. The unprojected tangent is what the case would measure without
+ * the projection, and it is reported beside the prediction: the two must differ by more than the
+ * tolerance for the case to be measuring anything.
+ */
+static int bw_twist_case(bw_state *st)
+{
+    static const int tri[2][3] = {
+        {0, 1, 2},
+        {0, 2, 3}
+    };
+    bw_corner  corners[4];
+    br_vector3 n_interp, t_interp, t_unit, t_projected;
+    double     probe_x     = ((double)BW_TWIST_DX + 0.5) * (double)BW_VIEW / (double)BW_SIZE;
+    double     predicted   = 0.0;
+    double     unprojected = 0.0;
+    double     skew;
+    int        measured;
+    br_boolean found = BR_FALSE;
+
+    for(int i = 0; i < 4; ++i)
+        bw_twist_corner(i, &corners[i]);
+
+    for(int f = 0; f < 2 && !found; ++f) {
+        double weight[3];
+        double sum[3];
+
+        if(!bw_barycentric(probe_x, 0.0, &corners[tri[f][0]], &corners[tri[f][1]], &corners[tri[f][2]], weight))
+            continue;
+
+        found = BR_TRUE;
+
+        for(int k = 0; k < 3; ++k) {
+            sum[k] = 0.0;
+            for(int c = 0; c < 3; ++c)
+                sum[k] += weight[c] * corners[tri[f][c]].n[k];
+        }
+        BrVector3SetFloat(&n_interp, (float)sum[0], (float)sum[1], (float)sum[2]);
+        BrVector3Normalise(&n_interp, &n_interp);
+
+        for(int k = 0; k < 3; ++k) {
+            sum[k] = 0.0;
+            for(int c = 0; c < 3; ++c)
+                sum[k] += weight[c] * corners[tri[f][c]].t[k];
+        }
+        BrVector3SetFloat(&t_interp, (float)sum[0], (float)sum[1], (float)sum[2]);
+        BrVector3Normalise(&t_unit, &t_interp);
+
+        /* The tangent projected into the interpolated normal's plane, then normalised. */
+        BrVector3Scale(&t_projected, &n_interp, BrVector3Dot(&n_interp, &t_interp));
+        BrVector3Sub(&t_projected, &t_interp, &t_projected);
+        BrVector3Normalise(&t_projected, &t_projected);
+
+        {
+            double     tn[3], bn[3], tp[3], bp[3], nn[3];
+            double     w_sign = weight[0] * corners[tri[f][0]].w + weight[1] * corners[tri[f][1]].w + weight[2] * corners[tri[f][2]].w;
+            br_vector3 cross_nt;
+
+            for(int k = 0; k < 3; ++k) {
+                nn[k] = BrScalarToFloat(n_interp.v[k]);
+                tn[k] = BrScalarToFloat(t_unit.v[k]);
+                tp[k] = BrScalarToFloat(t_projected.v[k]);
+            }
+
+            BrVector3Cross(&cross_nt, &n_interp, &t_unit);
+            for(int k = 0; k < 3; ++k)
+                bn[k] = BrScalarToFloat(cross_nt.v[k]) * (w_sign < 0.0 ? -1.0 : 1.0);
+
+            BrVector3Cross(&cross_nt, &n_interp, &t_projected);
+            for(int k = 0; k < 3; ++k)
+                bp[k] = BrScalarToFloat(cross_nt.v[k]) * (w_sign < 0.0 ? -1.0 : 1.0);
+
+            predicted   = bw_frame_shade(st, tp, bp, nn, bw_normal_twisted);
+            unprojected = bw_frame_shade(st, tn, bn, nn, bw_normal_twisted);
+        }
+    }
+
+    if(!found) {
+        BrLogError("RT", "bump witness: twisted-patch: the probe at x %.3f is outside both triangles.", probe_x);
+        return 1;
+    }
+
+    /* How far the interpolated tangent is out of the interpolated normal's plane. */
+    skew = fabs(BrScalarToFloat(BrVector3Dot(&n_interp, &t_interp)) / BrScalarToFloat(BrVector3Length(&t_interp)));
+
+    BrLogInfo("RT",
+              "bump witness: twisted-patch: the interpolated tangent is %.2f degrees out of the tangent plane; the projected "
+              "frame predicts %6.2f and the unprojected one %6.2f.",
+              asin(skew > 1.0 ? 1.0 : skew) * 180.0 / 3.14159265358979323846, predicted, unprojected);
+
+    if(skew < 0.1 || fabs(predicted - unprojected) <= (double)BW_TOLERANCE) {
+        BrLogError("RT", "bump witness: twisted-patch: the interpolated frame is not skewed enough to tell the two frames apart.");
+        return 1;
+    }
+
+    if(bw_render(st, st->model_twist, st->map_twisted) != BRE_OK) {
+        BrLogError("RT", "bump witness: twisted-patch: could not render.");
+        return 1;
+    }
+
+    measured = bw_probe_at(st, BW_SIZE / 2 + BW_TWIST_DX, BW_SIZE / 2);
+    BrLogInfo("RT", "bump witness: %-14s predicted shade %3d, measured %3d; the unprojected frame would have predicted %3d.",
+              "twisted-patch", (int)floor(predicted + 0.5), measured, (int)floor(unprojected + 0.5));
+
+    if(fabs((double)measured - predicted) > BW_TOLERANCE) {
+        BrLogError("RT", "bump witness: twisted-patch: measured shade %d but the projected frame predicts %.2f (tolerance %d).", measured,
+                   predicted, BW_TOLERANCE);
+        return 1;
+    }
+
+    return 0;
+}
+
+/*
+ * The vertex's frame on a mapping with no area. The mapping names no +U, so the derivative frame
+ * the shader falls back to cannot be built and the vertex's own frame is the only one that can
+ * perturb the normal. The frame is the world axes: t = +X, w = +1 so b = +Y, n = +Z.
+ */
+static int bw_vertex_frame_case(bw_state *st)
+{
+    static const double t[3]        = {1.0, 0.0, 0.0};
+    static const double b[3]        = {0.0, 1.0, 0.0};
+    static const double n[3]        = {0.0, 0.0, 1.0};
+    double              predicted   = bw_frame_shade(st, t, b, n, bw_normal_identity);
+    double              unperturbed = bw_frame_shade(st, t, b, n, bw_normal_neutral);
+    int                 measured;
+
+    if(fabs(predicted - unperturbed) <= (double)BW_TOLERANCE) {
+        BrLogError("RT",
+                   "bump witness: vertex-frame: the frame predicts %.2f and an unperturbed normal %.2f, so the case cannot tell "
+                   "them apart.",
+                   predicted, unperturbed);
+        return 1;
+    }
+
+    if(bw_render(st, st->model_degenerate, st->map_identity) != BRE_OK) {
+        BrLogError("RT", "bump witness: vertex-frame: could not render.");
+        return 1;
+    }
+
+    measured = bw_probe(st);
+    BrLogInfo("RT", "bump witness: %-14s predicted shade %3d, measured %3d; with no vertex frame the quad would read %3d.", "vertex-frame",
+              (int)floor(predicted + 0.5), measured, (int)floor(unperturbed + 0.5));
+
+    if(fabs((double)measured - predicted) > BW_TOLERANCE) {
+        BrLogError("RT", "bump witness: vertex-frame: measured shade %d but the vertex's frame predicts %.2f (tolerance %d).", measured,
+                   predicted, BW_TOLERANCE);
+        return 1;
+    }
+
+    return 0;
+}
+
+/*
+ * Every case above is a flat quad whose four vertices carry one frame, so the interpolated
+ * tangent of the fragment is that frame's tangent and the interpolated normal is its normal: they
+ * are perpendicular by construction, the projection changes nothing, and the cases above measure
+ * the frame and not the interpolation. This states it for each of them rather than leaving it to
+ * be assumed, which is also what makes the twisted patch's failure meaningful.
+ */
+static int bw_flat_skew_check(const bw_state *st)
+{
+    int failures = 0;
+
+    for(br_size_t i = 0; i < BR_ASIZE(bw_cases); ++i) {
+        br_vector3 dpdu, dpdv, n = BR_VECTOR3(0.0, 0.0, 1.0), t, term;
+        br_scalar  dot;
+
+        if(!bw_derivatives(&bw_cases[i].mapping, &dpdu, &dpdv)) {
+            BrLogInfo("RT", "bump witness: %-14s its mapping names no frame, so it has no interpolation to skew.", bw_cases[i].name);
+            continue;
+        }
+
+        BrVector3Scale(&term, &n, BrVector3Dot(&dpdu, &n));
+        BrVector3Sub(&t, &dpdu, &term);
+        BrVector3Normalise(&t, &t);
+        dot = BrVector3Dot(&t, &n);
+
+        BrLogInfo("RT", "bump witness: %-14s its frame is perpendicular to its normal by %g, so projecting it moves nothing.",
+                  bw_cases[i].name, BrScalarToFloat(dot) < 0 ? -BrScalarToFloat(dot) : BrScalarToFloat(dot));
+
+        if(BR_ABS(dot) > BR_SCALAR(1e-6)) {
+            BrLogError("RT",
+                       "bump witness: %s: the flat quad's tangent is %g off its normal, so the interpolation already skews the "
+                       "frame the cases above measure.",
+                       bw_cases[i].name, BrScalarToFloat(dot));
+            failures++;
+        }
+    }
+
+    return failures;
 }
 
 static int bw_run(bw_state *st)
@@ -660,6 +1211,11 @@ static int bw_run(bw_state *st)
             failures += bw_uniform_interior(st, predicted, c->name);
     }
 
+    failures += bw_flat_skew_check(st);
+    failures += bw_mirror_case(st);
+    failures += bw_twist_case(st);
+    failures += bw_vertex_frame_case(st);
+
     return failures;
 }
 
@@ -706,6 +1262,8 @@ out:
         BrPixelmapFree(state.map_mirrored);
     if(state.map_neutral != NULL)
         BrPixelmapFree(state.map_neutral);
+    if(state.map_twisted != NULL)
+        BrPixelmapFree(state.map_twisted);
     if(state.depth != NULL)
         BrPixelmapFree(state.depth);
     if(state.offscreen != NULL)
@@ -715,6 +1273,10 @@ out:
     for(br_size_t i = 0; i < BR_ASIZE(state.models); ++i)
         if(state.models[i] != NULL)
             BrModelFree(state.models[i]);
+    if(state.model_twist != NULL)
+        BrModelFree(state.model_twist);
+    if(state.model_degenerate != NULL)
+        BrModelFree(state.model_degenerate);
     if(state.world != NULL)
         BrActorFree(state.world);
 
