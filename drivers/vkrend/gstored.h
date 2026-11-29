@@ -10,13 +10,19 @@ extern "C" {
 
 /*
  * Vertex layout of the per-model VBO. Matches the attribute descriptions in the scene
- * pipeline (gv1buckt.c) and the locations declared by render.vert.glsl.
+ * pipeline (gv1buckt.c), which is what binds this layout to the vertex stage's locations.
  */
 typedef struct br_geometry_stored_vertex {
     br_vector3_f position;
     br_vector3_f normal;
     br_vector2_f map;
     br_vector4_f colour;
+
+    /*
+     * The tangent in x, y and z and the bitangent's sign in w, as br_vertex::t
+     * carries it, or all zero for a vertex with no usable tangent.
+     */
+    br_vector4_f tangent;
 } br_geometry_stored_vertex;
 
 typedef struct br_geometry_stored_group {

@@ -2,8 +2,8 @@
  * Geometry format for a version 1 model's stored GPU buffers.
  *
  * storedNew() collates the prepared model's groups into one vertex buffer (position,
- * normal, map, colour) and one index buffer (u16, one shared pool with a per-group offset),
- * device-scoped and owned by this object. render() follows glrend: for a
+ * normal, map, colour, tangent) and one index buffer (u16, one shared pool with a
+ * per-group offset), device-scoped and owned by this object. render() follows glrend: for a
  * bucket-sorted hidden surface it defers a (geometry_stored, cached state, group) triple
  * into the primitive heap and inserts it into the order table, leaving the actual draw to
  * the bucket geometry at scene end. When the hidden surface is a Z-sort (no depth buffer)
@@ -98,6 +98,23 @@ static VkBuffer BuildVertexBuffer(br_device *dev, const struct v11model *model, 
             next_vtx->colour.v[1] = BR_GRN(gp->vertex_colours[v]) / 255.0f;
             next_vtx->colour.v[2] = BR_BLU(gp->vertex_colours[v]) / 255.0f;
             next_vtx->colour.v[3] = BR_ALPHA(gp->vertex_colours[v]) / 255.0f;
+
+            /*
+             * A NULL array is a group of a pre-prepared model that never went
+             * through BrModelUpdate, and it stores zeroes: w = 0 is no usable
+             * tangent, so nothing downstream may build a frame from what it finds
+             * there. Every attribute of this layout is provided per vertex, so a
+             * zeroed entry is what the shader reads - there is no generic
+             * attribute default to fall back on as there is in GL.
+             */
+            if(gp->tangent != NULL) {
+                next_vtx->tangent = *(br_vector4_f *)(gp->tangent + v);
+            } else {
+                next_vtx->tangent.v[0] = 0.0f;
+                next_vtx->tangent.v[1] = 0.0f;
+                next_vtx->tangent.v[2] = 0.0f;
+                next_vtx->tangent.v[3] = 0.0f;
+            }
         }
     }
 

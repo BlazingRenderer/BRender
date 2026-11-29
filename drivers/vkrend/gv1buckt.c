@@ -429,7 +429,7 @@ VkPipeline DeviceVkRenderGetPipeline(br_device *dev, VkFormat format, VkSampleCo
         .stride    = sizeof(br_geometry_stored_vertex),
         .inputRate = VK_VERTEX_INPUT_RATE_VERTEX,
     };
-    const VkVertexInputAttributeDescription attributes[4] = {
+    const VkVertexInputAttributeDescription attributes[5] = {
         {
          .location = 0,
          .binding  = 0,
@@ -453,6 +453,12 @@ VkPipeline DeviceVkRenderGetPipeline(br_device *dev, VkFormat format, VkSampleCo
          .binding  = 0,
          .format   = VK_FORMAT_R32G32B32A32_SFLOAT,
          .offset   = offsetof(br_geometry_stored_vertex,colour),
+         },
+        {
+         .location = 4,
+         .binding  = 0,
+         .format   = VK_FORMAT_R32G32B32A32_SFLOAT,
+         .offset   = offsetof(br_geometry_stored_vertex,             tangent),
          },
     };
     const VkPipelineVertexInputStateCreateInfo input = {
