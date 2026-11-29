@@ -567,6 +567,30 @@ static void fill_buf_index(const struct v11model *v11m, const struct v11group *g
     prims->indices = accessor;
 }
 
+static void fill_buf_tangent(const struct v11model *v11m, const struct v11group *gp, cgltf_buffer *buffer, cgltf_buffer_view *view,
+                             cgltf_accessor *accessor, cgltf_attribute *attrib, void *res)
+{
+    buffer->name = BrResSprintf(res, "group %lu tangents", (unsigned long)(gp - v11m->groups));
+    buffer->size = sizeof(br_vector4) * gp->nvertices;
+    buffer->data = gp->tangent;
+    buffer->uri  = build_buffer_uri(buffer, res);
+
+    view->name   = buffer->name;
+    view->offset = 0;
+    view->size   = buffer->size;
+    view->buffer = buffer;
+    view->type   = cgltf_buffer_view_type_vertices;
+
+    accessor->buffer_view    = view;
+    accessor->offset         = 0;
+    accessor->component_type = cgltf_component_type_r_32f;
+    accessor->count          = gp->nvertices;
+    accessor->type           = cgltf_type_vec4;
+
+    attrib->name = "TANGENT";
+    attrib->data = accessor;
+}
+
 typedef void(attribute_cbfn)(const struct v11model *v11m, const struct v11group *gp, cgltf_buffer *buffer, cgltf_buffer_view *view,
                              cgltf_accessor *accessor, cgltf_attribute *attribute, void *res);
 
@@ -576,24 +600,88 @@ static attribute_cbfn *const attribute_handlers[] = {
     fill_buf_normal,
     fill_buf_uv,
     fill_buf_colour,
+    fill_buf_tangent,
 };
 // clang-format on
 
+/*
+ * The tangent a primitive can carry, or the reason it cannot - NULL when it can.
+ *
+ * TANGENT is written per primitive and a primitive is one prepared group, so the attribute is all
+ * or nothing for the group. A w of 0 means there is no usable tangent rather than a sign, a
+ * tangent that is not a finite direction is not a tangent, and the format has no way to say either
+ * per vertex: writing one would be a value the model does not have. So a group with any such
+ * vertex writes no TANGENT at all, and the attributes of one mesh's primitives are not uniform -
+ * which is why count_model_buffers() charges what this decides and not a fixed attribute count.
+ *
+ * A group with no prepared tangent array - a model that reached the saver without BrModelUpdate() -
+ * has nothing to write either. It is not a mistake, and is named here so the caller can tell it
+ * from a group whose tangents were thrown away.
+ */
+static const char *group_tangent_defect(const struct v11group *gp, int *vertex)
+{
+    if(gp->tangent == NULL) {
+        if(vertex != NULL)
+            *vertex = -1;
+
+        return "the group has no prepared tangents";
+    }
+
+    for(int v = 0; v < gp->nvertices; ++v) {
+        const br_vector4 *t = gp->tangent + v;
+        br_vector3        xyz;
+        br_scalar         length_squared;
+        const char       *why;
+
+        xyz.v[0]       = t->v[0];
+        xyz.v[1]       = t->v[1];
+        xyz.v[2]       = t->v[2];
+        length_squared = BrVector3LengthSquared(&xyz);
+
+        if(t->v[3] != BR_SCALAR(-1.0) && t->v[3] != BR_SCALAR(1.0))
+            why = "its w is not -1 or +1";
+        else if(!isfinite(t->v[0]) || !isfinite(t->v[1]) || !isfinite(t->v[2]) || !isfinite(length_squared) || !(length_squared > BR_SCALAR(0.0)))
+            why = "its tangent is not a finite, normalisable direction";
+        else
+            continue;
+
+        if(vertex != NULL)
+            *vertex = v;
+
+        return why;
+    }
+
+    return NULL;
+}
+
+/*
+ * How many attributes this group's primitive carries. TANGENT is the last of attribute_handlers[]
+ * and is the only one that is ever omitted, so a group without one carries one attribute fewer.
+ */
+static br_size_t group_attribute_count(br_boolean with_tangent)
+{
+    return with_tangent ? BR_ASIZE(attribute_handlers) : BR_ASIZE(attribute_handlers) - 1;
+}
+
 static int count_model_buffers(const void *key, void *value, br_hash hash, void *user)
 {
-    const br_model        *model    = key;
-    br_gltf_save_state    *state    = user;
-    const struct v11model *v11m     = model->prepared;
-    br_size_t              nbuffers = BR_ASIZE(attribute_handlers) + 1; /* attribs + index */
-
-    UASSERT(v11m != NULL);
+    const br_model        *model = key;
+    br_gltf_save_state    *state = user;
+    const struct v11model *v11m  = model->prepared;
 
     (void)value;
     (void)hash;
 
-    state->data->buffers_count += nbuffers * v11m->ngroups;
-    state->data->buffer_views_count += nbuffers * v11m->ngroups;
-    state->data->accessors_count += nbuffers * v11m->ngroups;
+    UASSERT(v11m != NULL);
+
+    for(br_size_t g = 0; g < v11m->ngroups; ++g) {
+        /* One buffer, view and accessor per attribute, plus the one the indices are written to. */
+        br_size_t nbuffers = group_attribute_count(group_tangent_defect(v11m->groups + g, NULL) == NULL) + 1;
+
+        state->data->buffers_count += nbuffers;
+        state->data->buffer_views_count += nbuffers;
+        state->data->accessors_count += nbuffers;
+    }
 
     return 0;
 }
@@ -1309,8 +1397,20 @@ static void fill_mesh_actual(const br_model *model, cgltf_mesh *mesh, cgltf_data
     for(size_t g = 0; g < v11m->ngroups; ++g) {
         const struct v11group *gp   = v11m->groups + g;
         cgltf_primitive       *prim = mesh->primitives + g;
+        int                    vertex;
+        const char            *why = group_tangent_defect(gp, &vertex);
 
-        prim->attributes_count = BR_ASIZE(attribute_handlers);
+        if(why != NULL) {
+            if(vertex < 0) {
+                BrLogWarn("GLTF", "model \"%s\": group %lu is saved without TANGENT (%s)",
+                          model->identifier != NULL ? model->identifier : "<unnamed>", (unsigned long)g, why);
+            } else {
+                BrLogWarn("GLTF", "model \"%s\": group %lu is saved without TANGENT (vertex %d: %s)",
+                          model->identifier != NULL ? model->identifier : "<unnamed>", (unsigned long)g, vertex, why);
+            }
+        }
+
+        prim->attributes_count = group_attribute_count(why == NULL);
         prim->attributes       = BrResAllocate(data->meshes, prim->attributes_count * sizeof(cgltf_attribute), BR_MEMORY_SCRATCH);
 
         for(int a = 0; a < prim->attributes_count; ++a) {

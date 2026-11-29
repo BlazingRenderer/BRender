@@ -28,6 +28,12 @@
     },
     {
       "bufferView": 4,
+      "componentType": 5126,
+      "type": "VEC4",
+      "count": 4
+    },
+    {
+      "bufferView": 5,
       "componentType": 5123,
       "type": "SCALAR",
       "count": 6
@@ -63,8 +69,14 @@
       "target": 34962
     },
     {
-      "name": "group 0 indices",
+      "name": "group 0 tangents",
       "buffer": 4,
+      "byteLength": 64,
+      "target": 34962
+    },
+    {
+      "name": "group 0 indices",
+      "buffer": 5,
       "byteLength": 12,
       "target": 34963
     }
@@ -91,6 +103,11 @@
       "byteLength": 48
     },
     {
+      "name": "group 0 tangents",
+      "uri": "data:application/octet-stream;base64,AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPw==",
+      "byteLength": 64
+    },
+    {
       "name": "group 0 indices",
       "uri": "data:application/octet-stream;base64,AwABAAAAAgADAAAA",
       "byteLength": 12
@@ -107,12 +124,13 @@
       "name": "scene-rgba-blend-quad",
       "primitives": [
         {
-          "indices": 4,
+          "indices": 5,
           "attributes": {
             "POSITION": 0,
             "NORMAL": 1,
             "TEXCOORD_0": 2,
-            "COLOR_0": 3
+            "COLOR_0": 3,
+            "TANGENT": 4
           }
         }
       ]

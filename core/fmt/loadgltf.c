@@ -84,6 +84,7 @@ typedef struct br_gltf_load_prim_info {
     const cgltf_attribute *attrib_normal;
     const cgltf_attribute *attrib_colour;
     const cgltf_attribute *attrib_texcoord;
+    const cgltf_attribute *attrib_tangent;
     br_size_t              input_index_count;
     br_size_t              input_vertex_count;
     br_size_t              output_vertex_count;
@@ -378,10 +379,12 @@ static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_inf
     const cgltf_attribute *attrib_normal   = NULL;
     const cgltf_attribute *attrib_colour   = NULL;
     const cgltf_attribute *attrib_texcoord = NULL;
+    const cgltf_attribute *attrib_tangent  = NULL;
     int                    index_position  = INT_MAX;
     int                    index_normal    = INT_MAX;
     int                    index_colour    = INT_MAX;
     int                    index_texcoord  = INT_MAX;
+    int                    index_tangent   = INT_MAX;
     br_size_t              index_count;
     br_size_t              output_vertex_count;
     br_size_t              output_face_count;
@@ -415,6 +418,13 @@ static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_inf
                 if(attrib->index == texcoord || (index_texcoord != texcoord && attrib->index < index_texcoord)) {
                     attrib_texcoord = attrib;
                     index_texcoord  = attrib->index;
+                }
+                break;
+
+            case cgltf_attribute_type_tangent:
+                if(attrib->index < index_tangent) {
+                    attrib_tangent = attrib;
+                    index_tangent  = attrib->index;
                 }
                 break;
 
@@ -464,6 +474,7 @@ static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_inf
         .attrib_normal       = attrib_normal,
         .attrib_colour       = attrib_colour,
         .attrib_texcoord     = attrib_texcoord,
+        .attrib_tangent      = attrib_tangent,
         .input_index_count   = index_count,
         .input_vertex_count  = prim->attributes[0].data->count,
         .output_vertex_count = output_vertex_count,
@@ -582,6 +593,24 @@ static br_model *create_model(const cgltf_mesh *mesh, br_gltf_load_state *state)
             if(info->attrib_texcoord != NULL) {
                 cgltf_accessor_read_float(info->attrib_texcoord->data, v, vp->map.v, 2);
             }
+
+            if(info->attrib_tangent != NULL) {
+                cgltf_float t[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+
+                /* A VEC3 accessor, which glTF does not allow here, has no w and leaves t[3] at zero. */
+                cgltf_accessor_read_float(info->attrib_tangent->data, v, t, BR_ASIZE(t));
+
+                vp->t.v[0] = BrFloatToScalar(t[0]);
+                vp->t.v[1] = BrFloatToScalar(t[1]);
+                vp->t.v[2] = BrFloatToScalar(t[2]);
+
+                /*
+                 * w is the bitangent's sign and never a weight, so it is snapped here: -1 at or
+                 * below -1, +1 at or above +1, and no usable tangent for anything else - a value
+                 * in between, a NaN (which fails both comparisons) or a missing w.
+                 */
+                vp->t.v[3] = BrScalarToFraction(t[3] <= -1.0f ? -1.0f : (t[3] >= 1.0f ? 1.0f : 0.0f));
+            }
         }
 
         switch(prim->type) {
@@ -663,13 +692,15 @@ static br_model *create_model(const cgltf_mesh *mesh, br_gltf_load_state *state)
 
     /*
      * If any primitive had normals, tell BRender to use them
-     * instead of regenerating from smoothing groups.
+     * instead of regenerating from smoothing groups. Tangents are the same: the flag marks the
+     * data as supplied, and a primitive that carried none has them generated for it.
      */
     for(br_size_t i = 0; i < mesh->primitives_count; ++i) {
-        if(primitive_info[i].attrib_normal != NULL) {
+        if(primitive_info[i].attrib_normal != NULL)
             model->flags |= BR_MODF_CUSTOM_NORMALS;
-            break;
-        }
+
+        if(primitive_info[i].attrib_tangent != NULL)
+            model->flags |= BR_MODF_CUSTOM_TANGENTS;
     }
 
     return model;

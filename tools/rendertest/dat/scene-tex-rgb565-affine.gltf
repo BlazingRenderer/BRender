@@ -28,6 +28,12 @@
     },
     {
       "bufferView": 4,
+      "componentType": 5126,
+      "type": "VEC4",
+      "count": 24
+    },
+    {
+      "bufferView": 5,
       "componentType": 5123,
       "type": "SCALAR",
       "count": 36
@@ -63,8 +69,14 @@
       "target": 34962
     },
     {
-      "name": "group 0 indices",
+      "name": "group 0 tangents",
       "buffer": 4,
+      "byteLength": 384,
+      "target": 34962
+    },
+    {
+      "name": "group 0 indices",
+      "buffer": 5,
       "byteLength": 72,
       "target": 34963
     }
@@ -91,6 +103,11 @@
       "byteLength": 288
     },
     {
+      "name": "group 0 tangents",
+      "uri": "data:application/octet-stream;base64,AAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAAAAAAAAgD8AAIC/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAPwAAgD8AAAAAAAAAAAAAgD8AAIC/AAAAAAAAAAAAAIA/AACAPwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgD8AAIA/AACAvwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAIA/AAAAAAAAAAAAAIC/AACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/AACAvwAAAAAAAAAAAACAPwAAgD8AAAAAAAAAAAAAgD8AAAAAAAAAAAAAgL8AAIA/AAAAAAAAAAAAAIC/AACAPwAAgD8AAAAAAAAAAAAAgD8AAIA/AAAAAAAAAAAAAIA/",
+      "byteLength": 384
+    },
+    {
       "name": "group 0 indices",
       "uri": "data:application/octet-stream;base64,EAAXAAoAEAAKAAMAFgATAAcAFgAHAAkAAgAIABIAAgASAAwADQARAAQADQAEAAEABQALAAYABQAGAAAADgAUABUADgAVAA8A",
       "byteLength": 72
@@ -107,12 +124,13 @@
       "name": "cube",
       "primitives": [
         {
-          "indices": 4,
+          "indices": 5,
           "attributes": {
             "POSITION": 0,
             "NORMAL": 1,
             "TEXCOORD_0": 2,
-            "COLOR_0": 3
+            "COLOR_0": 3,
+            "TANGENT": 4
           }
         }
       ]
