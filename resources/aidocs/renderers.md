@@ -98,14 +98,78 @@ Defined in `drivers/glrend/CMakeLists.txt`. Uses `#include` directives concatena
 
 ### VBO Vertex Format
 ```c
-typedef struct gl_vertex_f {
-    br_vector3_f p;     // position
-    br_vector2_f map;   // UV
-    br_vector3_f n;     // normal
-    uint8_t      c[4];  // colour RGBA (alpha = 255)
-} gl_vertex_f;
+/* drivers/glrend/vertex.h */
+typedef struct br_vertex_gl {
+    br_vector3_f p;     /* position            */
+    br_vector2_f map;   /* UV                  */
+    br_vector3_f n;     /* normal              */
+    br_vector4_f t;     /* tangent xyz, w sign */
+    br_uint_8    c[4];  /* colour RGBA         */
+} br_vertex_gl;
+
+/* drivers/vkrend/gstored.h */
+typedef struct br_geometry_stored_vertex {
+    br_vector3_f position;
+    br_vector3_f normal;
+    br_vector2_f map;
+    br_vector4_f colour;
+    br_vector4_f tangent;   /* tangent xyz, w sign */
+} br_geometry_stored_vertex;
 ```
-Colour is `GL_UNSIGNED_BYTE, GL_TRUE` (normalized to [0,1] by GPU).
+Colour is `GL_UNSIGNED_BYTE, GL_TRUE` (normalized to [0,1] by GPU). The tangent is
+`GL_FLOAT` at attribute location 4 on glrend and `VK_FORMAT_R32G32B32A32_SFLOAT` at location 4 on
+vkrend; both drivers pack the whole model at one stride, so whether a *group* carries tangents is
+answered by the packer, not by pipeline state. A group with no tangent array (`v11group::tangent ==
+NULL`, a pre-prepared model that bypassed `BrModelUpdate`) packs zeroes.
+
+### Tangent frames
+
+`br_vertex::t` is a `br_fvector4`: `xyz` is the tangent along the mapping's +U direction and `w` is
+the bitangent's sign, so `bitangent = cross(normal, t.xyz) * t.w`. `w` has **three** legal values and
+the third is not a sign:
+
+| `w` | meaning |
+|---|---|
+| `+1`, `-1` | a usable frame, with that handedness |
+| `0` | no usable tangent — the shader derives its frame from the mapping instead |
+
+**The convention.** A tangent-space normal map holds a direction in the **unit** tangent frame of
+the mapping it was baked against: `T` is the normalised mapping derivative, `B` is `cross(N, T) * w`.
+That is glTF 2.0's definition of `TANGENT` and of the bitangent, and it is what MikkTSpace emits and
+what bakers assume. It follows that stretching or shearing a texture mapping does **not** change what
+a map texel means: a 45° tilt stays 45°. The alternative — reading the map through the *dual*
+(cotangent) frame, whose per-axis lengths carry the mapping's scale — is what Schüler's
+`cotangent_frame()` does and is correct only for a conformal mapping; it is a legitimate feature for
+a deliberately scale-dependent bump, and it is not what `bump_map` means.
+
+**Generation.** `BrModelUpdate` fills every prepared group's `v11group::tangent` using the vendored
+MikkTSpace port (`core/v1db/mikktspace.c`, adopted from upstream `3e895b4`, shell adapted only). A
+group whose tangents the caller supplied — `BR_MODF_CUSTOM_TANGENTS` **and** at least one vertex
+with `w != 0` — keeps them, all-or-nothing per group, so a model may carry tangents on some of its
+primitives only. Generation never writes back into `br_vertex.t`: a model saved with `BrModelSave` carries
+supplied tangents only, and generated ones are regenerated when it is prepared again. `BR_MODU_VERTEX_TANGENTS` forces
+the pass when a caller has replaced supplied tangents without changing anything else.
+
+**Cost, and the opt-in that follows from it.** Generation is not cheap: MikkTSpace welds, groups
+and sorts a whole group, and a prepared group is regenerated only by a **full** prepare or by an
+update that passes `BR_MODU_VERTEX_TANGENTS`. An incremental update that moves positions, mapping
+or normals deliberately leaves the prepared tangents where they were — a streamed mesh calls
+`BrModelUpdate` once per frame per chunk, and regenerating there cost 40 ms a frame (170 ms worst)
+on the clipmap terrain against 0.7 ms (3.6 ms worst) when it does not. A caller that moves a surface
+far enough for the tangent direction to matter passes the flag.
+
+**Fallbacks and known holes.** Where `w == 0` the shaders build an orthonormal frame from the
+mapping's screen derivatives (`tangentFrame()`/`orthonormalFrame()`), never the cotangent one. The
+height offset (`bumpOffset()`) keeps the cotangent frame in both drivers, because its magnitude is
+measured in those scaled columns; see #92 for what that costs on a transformed material chain. Three
+further limits. A material whose `map_transform`/`bump_map_transform` moves the map's co-ordinates
+puts the frame in the wrong space (#92): the vertex tangent is the frame of the *model's* mapping,
+so only a translation or a positive uniform scale leaves it correct — a rotation turns the map's
+axes relative to the surface, a reflection flips the handedness the tangent carries, and a
+non-uniform scale or a shear moves both. A fragment whose interpolated normal opposes the
+screen-space winding was oriented by the screen before and by the mapping now. And MikkTSpace welds
+on exact float equality, so on the x87 class its grouping — and therefore its tangents —
+legitimately differs from the declared class's.
 
 ---
 
