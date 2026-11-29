@@ -9,6 +9,8 @@ core/fmt/stb_image_write.h
 core/fw/dev_objs.hpp
 core/fw/xxhash.h
 core/pixelmap/fnt*.c
+core/v1db/mikktspace.c
+core/v1db/mikktspace.h
 examples/brdemo/parg.c
 examples/brdemo/parg.h
 tools/parg/parg.c

@@ -28,6 +28,7 @@ set(V1DB_FILES
         enables.c
         ffhooks.c
         matsupt.c
+        mikktspace.c
         modrend.c
         modsupt.c
         otable.c
@@ -43,6 +44,7 @@ set(V1DB_FILES
         2d.c
         v1dbfile.c
 
+        mikktspace.h
         v1db.h
         v1db_ip.h
         zsmacro.h
@@ -69,5 +71,16 @@ target_sources(v1db INTERFACE
         )
 
 target_include_directories(v1db PRIVATE .)
+
+#
+# It welds vertices on exact float equality, so unrounded intermediates make the tangent
+# frames depend on the evaluation class. Only the generator, as with savegltf.c: the
+# rasterisers keep theirs, because the x87 half of the reference is pentprim's output.
+#
+include(CheckCCompilerFlag)
+check_c_compiler_flag("-ffloat-store" BRENDER_HAVE_FFLOAT_STORE)
+if(BRENDER_HAVE_FFLOAT_STORE)
+    set_source_files_properties(mikktspace.c PROPERTIES COMPILE_OPTIONS "-ffloat-store")
+endif()
 
 target_link_libraries(v1db PRIVATE brender-inc-ddi)
