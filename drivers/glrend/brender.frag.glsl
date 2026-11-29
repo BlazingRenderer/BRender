@@ -26,9 +26,8 @@ uniform sampler2D  bump_texture;
 
 /*
  * The surface's tangent frame, from the derivatives of the mapping: the frame
- * the height offset is measured in, and the shading frame where the group has
- * no vertex tangent. The frame follows the interpolated normal on a smoothly
- * shaded triangle.
+ * the height offset is measured in. The frame follows the interpolated normal on
+ * a smoothly shaded triangle.
  */
 bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
@@ -56,12 +55,54 @@ bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 f
 }
 
 /*
- * The shading normal's frame: the vertex's own tangent where the model supplied
- * one, and the derivative frame where it did not. The vertex tangent is the
- * mapping's +U direction under the model's own UVs, so it does not follow the
- * screen-space gradients of a tiled or affine-projected mapping.
+ * The mapping's orthonormal frame, from the derivatives it is built from: T is
+ * its +U direction projected into the tangent plane, and B the side of it that
+ * +V falls on, both unit length. A tangent-space normal map holds a direction in
+ * a unit frame - glTF's TANGENT is normalised and its bitangent is cross(n, t) *
+ * w - so this is the frame a baked normal is read in. cotangentFrame's columns
+ * are the duals of these two and carry the mapping's scale, which is the unit
+ * the offset is measured in; the frames coincide for a conformal mapping on a
+ * front-facing fragment. It returns false where the mapping has no direction in
+ * the tangent plane to build an axis from.
  */
-mat3 shadingFrame(in vec3 n, in vec4 vertexTangent, in mat3 derivativeFrame)
+bool orthonormalFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
+{
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+
+    float det             = determinant(mat2(duv1, duv2));
+    float uvLengthSquared = max(dot(duv1, duv1), dot(duv2, duv2));
+
+    /* Perspective interpolation can leave roundoff in an otherwise rank-one UV gradient. */
+    if(!(abs(det) > 1e-4 * uvLengthSquared))
+        return false;
+
+    /* The UV gradients invert [dp1 dp2] = [dP/du dP/dv] * [duv1 duv2]. */
+    vec3 dpdu = (dp1 * duv2.y - dp2 * duv1.y) / det;
+    vec3 dpdv = (dp2 * duv1.x - dp1 * duv2.x) / det;
+
+    vec3  t             = dpdu - n * dot(n, dpdu);
+    float lengthSquared = dot(t, t);
+
+    if(!(lengthSquared > 0.0) || isinf(lengthSquared))
+        return false;
+
+    t *= inversesqrt(lengthSquared);
+
+    /* The sign is the -1 the mapping's own handedness supplies, from the unnormalised v. */
+    frame = mat3(t, cross(n, t) * sign(dot(cross(n, t), dpdv)), n);
+    return true;
+}
+
+/*
+ * The shading normal's frame: the vertex's own tangent where the model supplied
+ * one, and the mapping's orthonormal frame where it did not. The vertex tangent
+ * is the mapping's +U direction under the model's own UVs, so it does not follow
+ * the screen-space gradients of a tiled or affine-projected mapping. Returns
+ * false only where the fallback frame cannot be built, so that the normal is
+ * left unperturbed there rather than perturbed through an arbitrary frame.
+ */
+bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 p, in vec2 duv1, in vec2 duv2, out mat3 frame)
 {
     /*
      * w is the bitangent's sign and is interpolated, so a fragment between a
@@ -71,17 +112,18 @@ mat3 shadingFrame(in vec3 n, in vec4 vertexTangent, in mat3 derivativeFrame)
      * because a fraction is neither sign.
      */
     if(abs(vertexTangent.w) <= 0.5)
-        return derivativeFrame;
+        return orthonormalFrame(p, duv1, duv2, n, frame);
 
     vec3  t             = vertexTangent.xyz;
     float lengthSquared = dot(t, t);
 
     if(!(lengthSquared > 0.0) || isinf(lengthSquared))
-        return derivativeFrame;
+        return orthonormalFrame(p, duv1, duv2, n, frame);
 
     t *= inversesqrt(lengthSquared);
 
-    return mat3(t, cross(n, t) * sign(vertexTangent.w), n);
+    frame = mat3(t, cross(n, t) * sign(vertexTangent.w), n);
+    return true;
 }
 
 /*
@@ -298,9 +340,8 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
 
     /*
      * Only the offset keeps the derivative frame: its columns are scaled UV
-     * gradients, which is the unit the offset is measured in. A unit-length
-     * vertex tangent does not carry that scale, so it is the shading normal's
-     * frame alone.
+     * gradients, which is the unit the offset is measured in. The shading
+     * normal's frame is the orthonormal one, built separately.
      */
     if(bump_depth != 0.0) {
         vec2 offset = bumpOffset(p, frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).a);
@@ -311,8 +352,12 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
         mappedUV += mappedOffset;
     }
 
-    if(shading_mode == SHADING_MODE_PHONG && bump_scale != 0.0)
-        n = bumpNormal(shadingFrame(normalize(n), tangent, frame), bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+    if(shading_mode == SHADING_MODE_PHONG && bump_scale != 0.0) {
+        mat3 unitFrame;
+
+        if(shadingFrame(normalize(n), tangent, p, bumpDDX, bumpDDY, unitFrame))
+            n = bumpNormal(unitFrame, bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+    }
 }
 
 vec4 getTexColour(in vec2 uv)
