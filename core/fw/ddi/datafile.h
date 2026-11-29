@@ -128,6 +128,8 @@ enum {
 
     FID_MATERIAL_V4,
     FID_BUMP_MAP_REF,
+
+    FID_VERTEX_TANGENT,
 };
 
 /*

@@ -216,6 +216,56 @@ static int FopRead_VERTEX_NORMAL(br_datafile *df, br_uint_32 id, br_uint_32 leng
     return 0;
 }
 
+/**
+ ** Per Vertex tangent
+ **/
+// clang-format off
+#define _STRUCT_NAME struct br_vertex
+static br_file_struct_member br_vertex_tangent_FM[] = {
+    _FVECTOR4(t),
+};
+static _FILE_STRUCT(br_vertex_tangent);
+#undef _STRUCT_NAME
+// clang-format on
+
+/*
+ * Write out an array of vertex tangents
+ *
+ * Only called for a model whose tangents are all writable - see ModelTangentsAreWritable().
+ */
+static int FopWrite_VERTEX_TANGENT(br_datafile *df, br_vertex *vertices, int nvertices)
+{
+    df->prims->chunk_write(df, FID_VERTEX_TANGENT, df->prims->count_size(df) + nvertices * df->prims->struct_size(df, &br_vertex_tangent_F, NULL));
+    df->prims->count_write(df, nvertices);
+
+    DfStructWriteArray(df, &br_vertex_tangent_F, vertices, nvertices);
+
+    return 0;
+}
+
+/*
+ * Read an array of vertex tangents and add it to the model on the stack
+ *
+ * The incoming array has to be <= the existing vertex array
+ */
+static int FopRead_VERTEX_TANGENT(br_datafile *df, br_uint_32 id, br_uint_32 length, br_uint_32 count)
+{
+    br_model *mp = DfTop(DFST_MODEL, 0);
+
+    if(count > mp->nvertices)
+        BR_ERROR0("Vertex tangent: too many entries");
+
+    DfStructReadArray(df, &br_vertex_tangent_F, mp->vertices, count);
+
+    /*
+     * A file carries supplied tangents only, so the model must not have them regenerated
+     * over at its next update.
+     */
+    mp->flags |= BR_MODF_CUSTOM_TANGENTS;
+
+    return 0;
+}
+
 // clang-format off
 #define _STRUCT_NAME struct br_vertex
 static br_file_struct_member br_old_vertex_uv_FM[] = {
@@ -2099,6 +2149,7 @@ static br_chunks_table_entry ModelLoadEntries[] = {
     {FID_VERTEX_UV,          1, FopRead_VERTEX_UV         },
     {FID_VERTEX_COLOUR,      1, FopRead_VERTEX_COLOUR     },
     {FID_VERTEX_NORMAL,      1, FopRead_VERTEX_NORMAL     },
+    {FID_VERTEX_TANGENT,     1, FopRead_VERTEX_TANGENT    },
     {FID_FACES,              1, FopRead_FACES             },
     {FID_FACE_MATERIAL,      0, FopRead_FACE_MATERIAL     },
     {FID_FACE_COLOUR,        1, FopRead_FACE_COLOUR       },
@@ -2153,6 +2204,57 @@ static int BR_CALLBACK PtrCompare(const void *a, const void *b)
         return 1;
     else
         return 0;
+}
+
+/*
+ * Whether every vertex of a model carries a tangent the file can hold - a w of exactly -1 or +1,
+ * which is one of the two signs of a bitangent, over a finite, non-zero tangent.
+ *
+ * The chunk is all or nothing: a w of 0 means there is no usable tangent and is not a sign, so
+ * there is nothing to write for that vertex, and the file has no way of saying 'no tangent here'
+ * other than carrying no chunk at all. A model that fails this test is saved without its
+ * tangents rather than failing the save or having the value repaired.
+ *
+ * A model that carries no tangents at all is the ordinary case - every model saved before this
+ * chunk existed - so it is written without the chunk and without a warning. The warning is for
+ * data that is present and cannot be written, which is a caller's mistake and worth naming.
+ */
+static int ModelTangentsAreWritable(const br_model *mp)
+{
+    const br_vertex *vp;
+    const char      *why;
+    br_fraction      x, y, z;
+    int              i;
+    int              any = 0;
+
+    for(i = 0, vp = mp->vertices; i < mp->nvertices; i++, vp++)
+        if(vp->t.v[W] != BR_FRACTION(0.0) || vp->t.v[X] != BR_FRACTION(0.0) || vp->t.v[Y] != BR_FRACTION(0.0) || vp->t.v[Z] != BR_FRACTION(0.0)) {
+            any = 1;
+            break;
+        }
+
+    if(!any)
+        return 0;
+
+    for(i = 0, vp = mp->vertices; i < mp->nvertices; i++, vp++) {
+
+        x = vp->t.v[X];
+        y = vp->t.v[Y];
+        z = vp->t.v[Z];
+
+        if(vp->t.v[W] != BR_FRACTION(-1.0) && vp->t.v[W] != BR_FRACTION(1.0))
+            why = "its w is not -1 or +1";
+        else if(!isfinite(x) || !isfinite(y) || !isfinite(z) || (x == BR_FRACTION(0.0) && y == BR_FRACTION(0.0) && z == BR_FRACTION(0.0)))
+            why = "its tangent is not a finite, non-zero direction";
+        else
+            continue;
+
+        BrLogWarn("V1DB", "model \"%s\": vertex %d has no usable tangent (%s); the vertex tangents are not saved",
+                  mp->identifier ? mp->identifier : "(unnamed)", i, why);
+        return 0;
+    }
+
+    return 1;
 }
 
 static br_uint_32 BR_CALLBACK WriteModel(br_model *mp, br_datafile *df)
@@ -2263,6 +2365,9 @@ static br_uint_32 BR_CALLBACK WriteModel(br_model *mp, br_datafile *df)
 
         if(mp->flags & BR_MODF_CUSTOM_NORMALS)
             FopWrite_VERTEX_NORMAL(df, mp->vertices, mp->nvertices);
+
+        if(ModelTangentsAreWritable(mp))
+            FopWrite_VERTEX_TANGENT(df, mp->vertices, mp->nvertices);
     }
 
     if(mp->nfaces) {

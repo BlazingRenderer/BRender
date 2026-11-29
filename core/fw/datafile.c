@@ -1505,6 +1505,7 @@ static char *ChunkNames[] = {
     [FID_FACE_EQUATION]         = "FACE_EQUATION",
     [FID_MATERIAL_V4]           = "MATERIAL_V4",
     [FID_BUMP_MAP_REF]          = "BUMP_MAP_REF",
+    [FID_VERTEX_TANGENT]        = "VERTEX_TANGENT",
 };
 
 /*
