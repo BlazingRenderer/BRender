@@ -373,7 +373,12 @@ static cgltf_int primitive_texcoord(const cgltf_primitive *prim, const cgltf_dat
     return normal->texture != NULL ? texture_texcoord(normal) : -1;
 }
 
-static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_info *info, const cgltf_primitive *prim, cgltf_int texcoord)
+/*
+ * Picks the attributes this loader takes from one primitive, and reports through tangent_ignored
+ * whether it dropped a tangent because the primitive supplied no normal.
+ */
+static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_info *info, const cgltf_primitive *prim, cgltf_int texcoord,
+                                                           br_boolean *tangent_ignored)
 {
     const cgltf_attribute *attrib_position = NULL;
     const cgltf_attribute *attrib_normal   = NULL;
@@ -431,6 +436,18 @@ static br_gltf_load_prim_info *filter_primitive_attributes(br_gltf_load_prim_inf
             default:
                 continue;
         }
+    }
+
+    /*
+     * "When normals are not specified, the mesh primitive has implicit flat normals. The provided
+     * tangents are ignored in this case": a tangent frame is built against the normal, so a
+     * tangent whose primitive supplied none has nothing to be built against and is dropped here.
+     * Checked after the loop because NORMAL may follow TANGENT.
+     */
+    *tangent_ignored = BR_FALSE;
+    if(attrib_normal == NULL && attrib_tangent != NULL) {
+        attrib_tangent   = NULL;
+        *tangent_ignored = BR_TRUE;
     }
 
     /*
@@ -506,8 +523,9 @@ static br_model *create_model(const cgltf_mesh *mesh, br_gltf_load_state *state)
 {
     br_model               *model;
     br_gltf_load_prim_info *primitive_info;
-    br_size_t               num_faces    = 0;
-    br_size_t               num_vertices = 0;
+    br_size_t               num_faces        = 0;
+    br_size_t               num_vertices     = 0;
+    br_boolean              tangents_ignored = BR_FALSE;
 
     primitive_info = BrResAllocate(state, mesh->primitives_count * sizeof(br_gltf_load_prim_info), BR_MEMORY_SCRATCH);
 
@@ -515,12 +533,19 @@ static br_model *create_model(const cgltf_mesh *mesh, br_gltf_load_state *state)
      * Precalculate everything to get sizing.
      */
     for(br_size_t i = 0; i < mesh->primitives_count; ++i) {
+        br_boolean                    tangent_ignored;
         const cgltf_primitive        *prim = mesh->primitives + i;
-        const br_gltf_load_prim_info *info = filter_primitive_attributes(primitive_info + i, prim, primitive_texcoord(prim, state->data));
+        const br_gltf_load_prim_info *info = filter_primitive_attributes(primitive_info + i, prim, primitive_texcoord(prim, state->data),
+                                                                         &tangent_ignored);
         check_primitive_bump_uv(prim, info->attrib_texcoord, state);
+        tangents_ignored |= tangent_ignored;
         num_vertices += info->output_vertex_count;
         num_faces += info->output_face_count;
     }
+
+    /* Once for the model, however many of its primitives supplied the pair. */
+    if(tangents_ignored)
+        BrLogWarn("GLTF", "mesh \"%s\": ignoring TANGENT because a primitive has no NORMAL", mesh->name != NULL ? mesh->name : "<unnamed>");
 
     if(num_vertices > INT_MAX || num_faces > INT_MAX) {
         BrResFree(primitive_info);
@@ -693,7 +718,9 @@ static br_model *create_model(const cgltf_mesh *mesh, br_gltf_load_state *state)
     /*
      * If any primitive had normals, tell BRender to use them
      * instead of regenerating from smoothing groups. Tangents are the same: the flag marks the
-     * data as supplied, and a primitive that carried none has them generated for it.
+     * data as supplied, and a primitive that carried none has them generated for it. Only a
+     * tangent that was taken counts, so a model whose every tangent was dropped for want of a
+     * normal keeps the flag clear and has its tangents generated.
      */
     for(br_size_t i = 0; i < mesh->primitives_count; ++i) {
         if(primitive_info[i].attrib_normal != NULL)
