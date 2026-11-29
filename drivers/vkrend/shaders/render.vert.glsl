@@ -18,9 +18,10 @@
  * so the shader derives the normal matrix from the model-view it already receives.
  *
  * The vertex tangent does not: it lies in the surface and transforms with the
- * model-view's own linear part. Its w is the bitangent's sign and is passed on
- * unchanged, so the fragment stage builds the shading frame where the group carries a
- * tangent and falls back to the mapping's derivatives where it does not.
+ * model-view's own linear part. Its w is the bitangent's sign and carries the model
+ * transform's handedness with it, so the fragment stage builds the shading frame where
+ * the group carries a tangent and falls back to the mapping's derivatives where it does
+ * not.
  *
  * Flat shading samples the normal at the provoking vertex, so the normal is emitted both
  * interpolated and flat; the lit fragment shader picks by the surface's shading mode.
@@ -90,12 +91,21 @@ void main()
      * perpendicular under a non-uniform scale, and would tilt the frame off the
      * surface the tangent lies in. A vertex with no usable tangent contributes zero,
      * so a group that carries none leaves the fragment stage on the derivative frame.
+     *
+     * w is the bitangent's sign, and it carries the model transform's handedness with
+     * it: cross(A*N, A*T) is determinant(A) times the image of cross(N, T), so under a
+     * mirror (a negative determinant, as a negative scale gives) cross(N', T') is the
+     * *negative* of the bitangent's image and a w carried unchanged would reconstruct
+     * it on the wrong side. sign() is 0 for a singular transform: the surface has
+     * collapsed, so no frame survives and the vertex contributes no tangent - the same
+     * fallback state as w == 0, and no NaN either way.
      */
     vec3  tangentDirection     = mat3(pc.model_view) * aTangent.xyz;
     float tangentLengthSquared = dot(tangentDirection, tangentDirection);
+    float handedness           = sign(determinant(mat3(pc.model_view)));
 
-    vTangent = aTangent.w != 0.0 && tangentLengthSquared > 0.0
-                   ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w)
+    vTangent = aTangent.w != 0.0 && handedness != 0.0 && tangentLengthSquared > 0.0
+                   ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w * handedness)
                    : vec4(0.0);
 
     vColour = aColour;
