@@ -261,13 +261,53 @@ static int BR_CALLBACK TVCompare_XYZ(const void *p1, const void *p2)
 }
 
 /*
- * Compare temp vertices by supplied tangent: X,Y,Z and W
+ * A NaN fails both comparisons, which is all a prepared model needs to refuse: a tangent that is
+ * not a number must never reach a driver. This guards the supplied path and the guard MikkTSpace's
+ * results pass through.
+ */
+static br_boolean TangentFinite(br_scalar s)
+{
+    return s >= BR_SCALAR_MIN && s <= BR_SCALAR_MAX;
+}
+
+/*
+ * Whether a supplied br_vertex frame is a frame at all: a w that is exactly a handedness sign, and
+ * a direction that is finite and not zero-length. Everything else - no tangent, a w that is no
+ * sign, a direction that is a NaN, an infinity or a point - is *absent*, and the comparator below
+ * treats every absent frame as the one value.
+ */
+static br_boolean TangentFrameUsable(const br_fvector4 *t)
+{
+    int i;
+
+    if(t->v[3] != BR_FRACTION(1.0) && t->v[3] != BR_FRACTION(-1.0))
+        return BR_FALSE;
+
+    for(i = 0; i < 3; i++)
+        if(!TangentFinite(t->v[i]))
+            return BR_FALSE;
+
+    return t->v[0] != BR_FRACTION(0.0) || t->v[1] != BR_FRACTION(0.0) || t->v[2] != BR_FRACTION(0.0);
+}
+
+/*
+ * Compare temp vertices by supplied tangent: absent, then W, then X,Y,Z
  *
  * A tangent the caller supplied is part of a vertex's identity as much as its normal is. Two source
  * vertices that differ only in their frame are two surfaces to a shader, and the group that welds
  * them takes one frame for both (PrepareSuppliedGroupTangents), so the other authored frame would be
- * lost. Comparing W with the rest is what keeps a vertex with no tangent at all (W == 0) from
- * merging with one that carries a frame.
+ * lost. A vertex carrying a frame therefore does not weld with one carrying another frame, nor with
+ * one carrying none.
+ *
+ * BrQsort decides the welding with this comparison, so the comparison has to be a total order on
+ * the states a supplied frame can be in, and the fields as they are do not make one: every
+ * comparison against a NaN is false, so a vertex with a NaN component compared equal to several
+ * distinct values at once, and welding on whatever order the sort then made of that cannot be
+ * repaired by checking what the sort produced. So both sides are canonicalised first
+ * (TangentFrameUsable): an unusable frame is absent, and every absent frame compares equal whatever
+ * its bytes hold - two vertices with no frame are one vertex for identity purposes; a usable frame
+ * compares its W and then its three finite components; and absent orders before usable, one
+ * direction rather than whichever side the sort asks about.
  */
 
 static int BR_CALLBACK TVCompare_Tangent(const void *p1, const void *p2)
@@ -275,6 +315,7 @@ static int BR_CALLBACK TVCompare_Tangent(const void *p1, const void *p2)
     const struct prep_vertex *tv1 = *(struct prep_vertex **)p1;
     const struct prep_vertex *tv2 = *(struct prep_vertex **)p2;
     const br_fvector4        *t1, *t2;
+    br_boolean                absent1, absent2;
     int                       i;
 
     ASSERT(compareModel != NULL);
@@ -285,7 +326,18 @@ static int BR_CALLBACK TVCompare_Tangent(const void *p1, const void *p2)
     t1 = &compareModel->vertices[tv1->v].t;
     t2 = &compareModel->vertices[tv2->v].t;
 
-    for(i = 0; i < 4; i++) {
+    absent1 = !TangentFrameUsable(t1);
+    absent2 = !TangentFrameUsable(t2);
+
+    if(absent1 || absent2)
+        return absent1 ? (absent2 ? 0 : -1) : 1;
+
+    if(t1->v[3] > t2->v[3])
+        return 1;
+    if(t1->v[3] < t2->v[3])
+        return -1;
+
+    for(i = 0; i < 3; i++) {
         if(t1->v[i] > t2->v[i])
             return 1;
         if(t1->v[i] < t2->v[i])
@@ -929,16 +981,6 @@ static void PrepareGroups(br_model *model)
  * group whose tangents the caller supplied keeps them instead (GroupTangentsSupplied), which is
  * decided per group, so a model may carry them on some of its primitives only.
  */
-
-/*
- * A NaN fails both comparisons, which is all a prepared model needs to refuse: a tangent that is
- * not a number must never reach a driver. This guards the supplied path and the guard MikkTSpace's
- * results pass through.
- */
-static br_boolean TangentFinite(br_scalar s)
-{
-    return s >= BR_SCALAR_MIN && s <= BR_SCALAR_MAX;
-}
 
 static br_boolean TangentVectorFinite(const br_vector3 *v)
 {
