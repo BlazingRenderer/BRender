@@ -261,6 +261,41 @@ static int BR_CALLBACK TVCompare_XYZ(const void *p1, const void *p2)
 }
 
 /*
+ * Compare temp vertices by supplied tangent: X,Y,Z and W
+ *
+ * A tangent the caller supplied is part of a vertex's identity as much as its normal is. Two source
+ * vertices that differ only in their frame are two surfaces to a shader, and the group that welds
+ * them takes one frame for both (PrepareSuppliedGroupTangents), so the other authored frame would be
+ * lost. Comparing W with the rest is what keeps a vertex with no tangent at all (W == 0) from
+ * merging with one that carries a frame.
+ */
+
+static int BR_CALLBACK TVCompare_Tangent(const void *p1, const void *p2)
+{
+    const struct prep_vertex *tv1 = *(struct prep_vertex **)p1;
+    const struct prep_vertex *tv2 = *(struct prep_vertex **)p2;
+    const br_fvector4        *t1, *t2;
+    int                       i;
+
+    ASSERT(compareModel != NULL);
+
+    if(tv1->v == tv2->v)
+        return 0;
+
+    t1 = &compareModel->vertices[tv1->v].t;
+    t2 = &compareModel->vertices[tv2->v].t;
+
+    for(i = 0; i < 4; i++) {
+        if(t1->v[i] > t2->v[i])
+            return 1;
+        if(t1->v[i] < t2->v[i])
+            return -1;
+    }
+
+    return 0;
+}
+
+/*
  * Compare temp vertices by Material, X,Y,Z,U,V Normal
  */
 
@@ -318,6 +353,20 @@ static int BR_CALLBACK TVCompare_MXYZUVN(const void *p1, const void *p2)
     }
 
     return 0;
+}
+
+/*
+ * Compare temp vertices by Material, X,Y,Z,U,V Normal and supplied Tangent
+ *
+ * TVCompare_MXYZUVN and then the tangent, so that a frame only splits vertices the fields above
+ * would have welded. Only a model that supplies its tangents uses it, and BR_MODF_DONT_WELD needs no
+ * such variant: there a source vertex is one prepared vertex, its tangent included.
+ */
+static int BR_CALLBACK TVCompare_MXYZUVNT(const void *p1, const void *p2)
+{
+    int c = TVCompare_MXYZUVN(p1, p2);
+
+    return c != 0 ? c : TVCompare_Tangent(p1, p2);
 }
 
 /*
@@ -516,14 +565,16 @@ static void PrepareGroups(br_model *model)
     char            *cp;
 
     /*
-     * Select sorting functions
+     * Select sorting functions. When the caller supplies tangents they are part of a vertex's
+     * identity, so a differing frame - or a frame against none at all - splits a vertex that
+     * position, mapping and normal would weld; see TVCompare_MXYZUVNT.
      */
     if(model->flags & BR_MODF_DONT_WELD) {
         vertex_compare_smoothing = TVCompare_XYZ;
         vertex_compare_groups    = TVCompare_MVN;
     } else {
         vertex_compare_smoothing = TVCompare_XYZ;
-        vertex_compare_groups    = TVCompare_MXYZUVN;
+        vertex_compare_groups    = (model->flags & BR_MODF_CUSTOM_TANGENTS) ? TVCompare_MXYZUVNT : TVCompare_MXYZUVN;
     }
 
     /*
@@ -864,9 +915,15 @@ static void PrepareGroups(br_model *model)
  * because its welding and its per-vertex average are what a glTF primitive without a TANGENT is
  * expected to get; a frame of our own would agree with it only by accident.
  *
- * A prepared vertex is already split per source vertex, material, normal and mapping, and
- * MikkTSpace welds on exactly those, so a corner and the prepared vertex it names are one welding
- * class: a corner's result can be written straight into its vertex.
+ * A prepared vertex is one welding class to MikkTSpace - it welds on the same position, normal and
+ * mapping - but it is not one tangent space: the 4-rule grouping that averages a tangent space splits
+ * on orientation, so two corners naming one prepared vertex can be handed different frames. A
+ * mirrored UV chart is ordinary authoring and does it: two consistently wound triangles can share a
+ * vertex whose UV orientation is opposite. So a corner's result is collected rather than written
+ * straight into its vertex, and the vertex takes the frame its corners agree on; where they disagree
+ * it keeps w = 0, which the shaders read as "no frame" and replace with one derived from the mapping.
+ * Splitting such a vertex is the proper fix, and it needs the generator's welding class to be per
+ * corner rather than per vertex.
  *
  * They are not written back to br_vertex.t, as generated normals are not written back to n. A
  * group whose tangents the caller supplied keeps them instead (GroupTangentsSupplied), which is
@@ -941,7 +998,9 @@ static br_boolean GroupTangentsSupplied(struct v11group *group, br_model *model)
 /*
  * Take a group's frames from the caller's br_vertex.t. A vertex reaches the group through the
  * source vertex the first face that references it names, which is also the answer to welding - a
- * welded vertex carries the tangent of the vertex it was merged into, as it carries its normal.
+ * welded vertex carries the tangent of the vertex it was merged into, as it carries its normal. The
+ * group comparison includes the supplied tangent (TVCompare_MXYZUVNT), so the source vertices welded
+ * into one carry the same frame and the copy loses none of them.
  *
  * The invariant is that a w in br_vertex is exactly -1, +1 or 0, established by the reader that
  * supplied it, so anything else is no sign at all: such a vertex, and one whose tangent does not
@@ -976,12 +1035,32 @@ static void PrepareSuppliedGroupTangents(struct v11group *group, br_model *model
 }
 
 /*
- * MikkTSpace addresses a face corner; the user data is the group, and the group's own arrays are
- * reached through vertex_numbers.
+ * One prepared vertex's frame, as the corners that name it have given it so far: the first frame a
+ * corner produced, whether any corner has named the vertex, and whether two of them disagreed.
  */
+struct tspace_vertex {
+    br_vector4 frame;
+    br_boolean assigned;
+    br_boolean conflict;
+};
+
+/*
+ * MikkTSpace addresses a face corner. The user data is the group, whose own arrays are reached
+ * through vertex_numbers, and the collected per-vertex results the corners are resolved into.
+ */
+struct tspace_context {
+    const struct v11group *group;
+    struct tspace_vertex  *vertices; /* one per prepared vertex */
+};
+
 static const struct v11group *TSpaceGroup(const SMikkTSpaceContext *ctx)
 {
-    return ctx->m_pUserData;
+    return ((const struct tspace_context *)ctx->m_pUserData)->group;
+}
+
+static struct tspace_vertex *TSpaceVertices(const SMikkTSpaceContext *ctx)
+{
+    return ((const struct tspace_context *)ctx->m_pUserData)->vertices;
 }
 
 static int TSpaceGetNumFaces(const SMikkTSpaceContext *ctx)
@@ -1030,12 +1109,17 @@ static void TSpaceGetTexCoord(const SMikkTSpaceContext *ctx, float fvTexcOut[], 
 /*
  * MikkTSpace hands back a unit tangent and the sign of the bitangent for one face corner. The
  * corner names the prepared vertex whose frame this is; fSign is +1 or -1, and only a tangent with
- * a direction can carry a sign, so a result that is not finite or has no length keeps w = 0.
+ * a direction can carry a sign, so a result that is not finite or has no length is no frame at all,
+ * which is w = 0.
+ *
+ * The result is recorded against its vertex rather than written into it: another corner naming the
+ * same vertex may disagree, and that resolution needs both (TSpaceResolveFrames).
  */
 static void TSpaceSetSpaceBasic(const SMikkTSpaceContext *ctx, const float fvTangent[], const float fSign, const int iFace, const int iVert)
 {
-    const struct v11group *group = TSpaceGroup(ctx);
-    br_vector4            *out   = group->tangent + group->vertex_numbers[iFace].v[iVert];
+    const struct v11group *group  = TSpaceGroup(ctx);
+    struct tspace_vertex  *vertex = TSpaceVertices(ctx) + group->vertex_numbers[iFace].v[iVert];
+    br_vector4             frame;
     br_vector3             tan;
 
     tan.v[0] = BrFloatToScalar(fvTangent[0]);
@@ -1043,14 +1127,40 @@ static void TSpaceSetSpaceBasic(const SMikkTSpaceContext *ctx, const float fvTan
     tan.v[2] = BrFloatToScalar(fvTangent[2]);
 
     if(!TangentVectorFinite(&tan) || BrVector3Length(&tan) == BR_SCALAR(0.0)) {
-        out->v[0] = out->v[1] = out->v[2] = out->v[3] = BR_SCALAR(0.0);
-        return;
+        frame.v[0] = frame.v[1] = frame.v[2] = frame.v[3] = BR_SCALAR(0.0);
+    } else {
+        frame.v[0] = tan.v[0];
+        frame.v[1] = tan.v[1];
+        frame.v[2] = tan.v[2];
+        frame.v[3] = BrFloatToScalar(fSign);
     }
 
-    out->v[0] = tan.v[0];
-    out->v[1] = tan.v[1];
-    out->v[2] = tan.v[2];
-    out->v[3] = BrFloatToScalar(fSign);
+    if(!vertex->assigned) {
+        vertex->frame    = frame;
+        vertex->assigned = BR_TRUE;
+    } else if(vertex->frame.v[0] != frame.v[0] || vertex->frame.v[1] != frame.v[1] || vertex->frame.v[2] != frame.v[2] ||
+              vertex->frame.v[3] != frame.v[3]) {
+        vertex->conflict = BR_TRUE;
+    }
+}
+
+/*
+ * Resolve the collected per-corner results into the group. A vertex whose corners agree takes their
+ * frame; one whose corners disagree keeps w = 0, so that the shader derives a frame from the mapping
+ * rather than one that is wrong for half the triangles that share the vertex. It is the fallback
+ * that is already defined, and splitting the vertex - so that each tangent space gets its own - is
+ * the fix that is owed.
+ */
+static void TSpaceResolveFrames(struct v11group *group, const struct tspace_vertex *vertices)
+{
+    int v;
+
+    for(v = 0; v < group->nvertices; v++) {
+        if(!vertices[v].assigned || vertices[v].conflict)
+            continue;
+
+        group->tangent[v] = vertices[v].frame;
+    }
 }
 
 /*
@@ -1062,8 +1172,25 @@ static void TSpaceSetSpaceBasic(const SMikkTSpaceContext *ctx, const float fvTan
  */
 static void PrepareGeneratedGroupTangents(struct v11group *group, br_model *model, int group_index)
 {
-    SMikkTSpaceInterface iface;
-    SMikkTSpaceContext   ctx;
+    struct tspace_context ctx_data;
+    SMikkTSpaceInterface  iface;
+    SMikkTSpaceContext    ctx;
+
+    /*
+     * A frame is resolved per prepared vertex, so the corners' results are collected first. Zeroed
+     * means "no corner has named this vertex", and a vertex no corner names keeps the w = 0 that
+     * PrepareGroupTangents left it.
+     */
+    ctx_data.group    = group;
+    ctx_data.vertices = BrMemAllocate(group->nvertices * sizeof(*ctx_data.vertices), BR_MEMORY_SCRATCH);
+
+    if(ctx_data.vertices == NULL) {
+        BrLogWarn("V1DB", "model \"%s\": group %d has no tangents (no room for a result per vertex); its vertices keep w = 0",
+                  model->identifier ? model->identifier : "(unnamed)", group_index);
+        return;
+    }
+
+    BrMemSet(ctx_data.vertices, 0, group->nvertices * sizeof(*ctx_data.vertices));
 
     iface.m_getNumFaces          = TSpaceGetNumFaces;
     iface.m_getNumVerticesOfFace = TSpaceGetNumVerticesOfFace;
@@ -1074,11 +1201,15 @@ static void PrepareGeneratedGroupTangents(struct v11group *group, br_model *mode
     iface.m_setTSpaceBasic       = TSpaceSetSpaceBasic;
 
     ctx.m_pInterface = &iface;
-    ctx.m_pUserData  = group;
+    ctx.m_pUserData  = &ctx_data;
 
     if(!genTangSpaceDefault(&ctx))
         BrLogWarn("V1DB", "model \"%s\": group %d has no tangents (MikkTSpace could not build them); its vertices keep w = 0",
                   model->identifier ? model->identifier : "(unnamed)", group_index);
+    else
+        TSpaceResolveFrames(group, ctx_data.vertices);
+
+    BrMemFree(ctx_data.vertices);
 }
 
 static void PrepareGroupTangents(struct v11group *group, br_model *model, int group_index)
