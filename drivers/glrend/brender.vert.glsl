@@ -25,6 +25,8 @@ layout(location=8) out vec3 rawNormal;
 
 layout(location=9) out float viewDistance;
 
+layout(location=10) out vec4 tangent;
+
 out float gl_ClipDistance[MAX_CLIP_PLANES];
 
 void main()
@@ -46,6 +48,23 @@ void main()
 
     rawPosition = aPosition;
     rawNormal   = aNormal;
+
+    /*
+     * The tangent frame is built where the fragment shader has it: position is
+     * model_view * pos, so the tangent is a direction in view space. It takes
+     * model_view, not the normal matrix: a tangent lies *in* the surface and
+     * transforms with it, where the normal matrix exists to keep a normal
+     * perpendicular under a non-uniform scale, and would tilt the frame off the
+     * tangent plane. w is the bitangent's sign and is carried unchanged. A
+     * vertex with no usable tangent - w == 0, or a zero direction - contributes
+     * zero, so the fragment shader falls back rather than normalising it.
+     */
+    vec3 tangentDirection      = mat3(model_view) * aTangent.xyz;
+    float tangentLengthSquared = dot(tangentDirection, tangentDirection);
+
+    tangent = aTangent.w != 0.0 && tangentLengthSquared > 0.0
+                  ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w)
+                  : vec4(0.0);
 
     pos = mvp * pos;
 

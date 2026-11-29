@@ -265,8 +265,8 @@ glrend/llvmpipe/declared/zb/6/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/declared/zb/6/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/declared/zb/6/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/declared/zb/6/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/declared/zb/6/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/declared/zb/6/320x240/scene-brick-parallax 349f9af30ad7720d
+glrend/llvmpipe/declared/zb/6/320x240/scene-brick 7e135fa5dfb591d8
+glrend/llvmpipe/declared/zb/6/320x240/scene-brick-parallax 2c650dc68662b724
 glrend/llvmpipe/declared/zb/6/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/declared/zb/6/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/declared/zb/6/320x240/scene-bump-parallax 826ac2611ba03831
@@ -401,8 +401,8 @@ glrend/llvmpipe/declared/zb/8/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/declared/zb/8/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/declared/zb/8/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/declared/zb/8/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/declared/zb/8/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/declared/zb/8/320x240/scene-brick-parallax 349f9af30ad7720d
+glrend/llvmpipe/declared/zb/8/320x240/scene-brick 7e135fa5dfb591d8
+glrend/llvmpipe/declared/zb/8/320x240/scene-brick-parallax 2c650dc68662b724
 glrend/llvmpipe/declared/zb/8/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/declared/zb/8/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/declared/zb/8/320x240/scene-bump-parallax 826ac2611ba03831
@@ -782,8 +782,8 @@ glrend/llvmpipe/declared/zs/6/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/declared/zs/6/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/declared/zs/6/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/declared/zs/6/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/declared/zs/6/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/declared/zs/6/320x240/scene-brick-parallax 349f9af30ad7720d
+glrend/llvmpipe/declared/zs/6/320x240/scene-brick 7e135fa5dfb591d8
+glrend/llvmpipe/declared/zs/6/320x240/scene-brick-parallax 2c650dc68662b724
 glrend/llvmpipe/declared/zs/6/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/declared/zs/6/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/declared/zs/6/320x240/scene-bump-parallax 826ac2611ba03831
@@ -918,8 +918,8 @@ glrend/llvmpipe/declared/zs/8/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/declared/zs/8/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/declared/zs/8/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/declared/zs/8/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/declared/zs/8/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/declared/zs/8/320x240/scene-brick-parallax 349f9af30ad7720d
+glrend/llvmpipe/declared/zs/8/320x240/scene-brick 7e135fa5dfb591d8
+glrend/llvmpipe/declared/zs/8/320x240/scene-brick-parallax 2c650dc68662b724
 glrend/llvmpipe/declared/zs/8/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/declared/zs/8/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/declared/zs/8/320x240/scene-bump-parallax 826ac2611ba03831
@@ -1299,8 +1299,8 @@ glrend/llvmpipe/x87/zb/6/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/x87/zb/6/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/x87/zb/6/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/x87/zb/6/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/x87/zb/6/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/x87/zb/6/320x240/scene-brick-parallax 98bbdc8306f32f42
+glrend/llvmpipe/x87/zb/6/320x240/scene-brick 8048253b1cd607a9
+glrend/llvmpipe/x87/zb/6/320x240/scene-brick-parallax f6e4707bcfb786b6
 glrend/llvmpipe/x87/zb/6/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/x87/zb/6/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/x87/zb/6/320x240/scene-bump-parallax 826ac2611ba03831
@@ -1435,8 +1435,8 @@ glrend/llvmpipe/x87/zb/8/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/x87/zb/8/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/x87/zb/8/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/x87/zb/8/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/x87/zb/8/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/x87/zb/8/320x240/scene-brick-parallax 98bbdc8306f32f42
+glrend/llvmpipe/x87/zb/8/320x240/scene-brick 8048253b1cd607a9
+glrend/llvmpipe/x87/zb/8/320x240/scene-brick-parallax f6e4707bcfb786b6
 glrend/llvmpipe/x87/zb/8/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/x87/zb/8/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/x87/zb/8/320x240/scene-bump-parallax 826ac2611ba03831
@@ -1816,8 +1816,8 @@ glrend/llvmpipe/x87/zs/6/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/x87/zs/6/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/x87/zs/6/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/x87/zs/6/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/x87/zs/6/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/x87/zs/6/320x240/scene-brick-parallax 98bbdc8306f32f42
+glrend/llvmpipe/x87/zs/6/320x240/scene-brick 8048253b1cd607a9
+glrend/llvmpipe/x87/zs/6/320x240/scene-brick-parallax f6e4707bcfb786b6
 glrend/llvmpipe/x87/zs/6/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/x87/zs/6/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/x87/zs/6/320x240/scene-bump-parallax 826ac2611ba03831
@@ -1952,8 +1952,8 @@ glrend/llvmpipe/x87/zs/8/320x240/scene-blend-p2-smooth 6ba1bb9f4ef5c839
 glrend/llvmpipe/x87/zs/8/320x240/scene-blendfog-arb b7a5265b1baa3df7
 glrend/llvmpipe/x87/zs/8/320x240/scene-blendfog-arb-persp b7a5265b1baa3df7
 glrend/llvmpipe/x87/zs/8/320x240/scene-blendfog-p2 d6b9523144fb4cf3
-glrend/llvmpipe/x87/zs/8/320x240/scene-brick eeb869d0332c4239
-glrend/llvmpipe/x87/zs/8/320x240/scene-brick-parallax 98bbdc8306f32f42
+glrend/llvmpipe/x87/zs/8/320x240/scene-brick 8048253b1cd607a9
+glrend/llvmpipe/x87/zs/8/320x240/scene-brick-parallax f6e4707bcfb786b6
 glrend/llvmpipe/x87/zs/8/320x240/scene-bump 44b7525a327c0a5b
 glrend/llvmpipe/x87/zs/8/320x240/scene-bump-off 81742067d6a43757
 glrend/llvmpipe/x87/zs/8/320x240/scene-bump-parallax 826ac2611ba03831

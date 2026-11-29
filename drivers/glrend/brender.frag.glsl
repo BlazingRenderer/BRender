@@ -16,6 +16,8 @@ layout(location=8) in vec3 rawNormal;
 
 layout(location=9) in float viewDistance;
 
+layout(location=10) in vec4 tangent;
+
 layout(location=0) out vec4 mainColour;
 
 uniform sampler2D  main_texture;
@@ -23,9 +25,10 @@ uniform usampler2D index_texture;
 uniform sampler2D  bump_texture;
 
 /*
- * The surface's tangent frame, from the derivatives of the mapping. Without a
- * tangent vertex attribute this is where a tangent-space normal map gets its
- * basis. The frame follows the interpolated normal on a smoothly shaded triangle.
+ * The surface's tangent frame, from the derivatives of the mapping: the frame
+ * the height offset is measured in, and the shading frame where the group has
+ * no vertex tangent. The frame follows the interpolated normal on a smoothly
+ * shaded triangle.
  */
 bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
@@ -50,6 +53,35 @@ bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 f
 
     frame = mat3(t * invmax, b * invmax, n);
     return abs(determinant(frame)) > 0.0;
+}
+
+/*
+ * The shading normal's frame: the vertex's own tangent where the model supplied
+ * one, and the derivative frame where it did not. The vertex tangent is the
+ * mapping's +U direction under the model's own UVs, so it does not follow the
+ * screen-space gradients of a tiled or affine-projected mapping.
+ */
+mat3 shadingFrame(in vec3 n, in vec4 vertexTangent, in mat3 derivativeFrame)
+{
+    /*
+     * w is the bitangent's sign and is interpolated, so a fragment between a
+     * usable vertex and an unusable one carries a fraction. abs(w) > 0.5 takes
+     * the vertex frame exactly when the interpolation is closer to a usable
+     * vertex than to an unusable one; sign() rather than multiplying by w,
+     * because a fraction is neither sign.
+     */
+    if(abs(vertexTangent.w) <= 0.5)
+        return derivativeFrame;
+
+    vec3  t             = vertexTangent.xyz;
+    float lengthSquared = dot(t, t);
+
+    if(!(lengthSquared > 0.0) || isinf(lengthSquared))
+        return derivativeFrame;
+
+    t *= inversesqrt(lengthSquared);
+
+    return mat3(t, cross(n, t) * sign(vertexTangent.w), n);
 }
 
 /*
@@ -264,7 +296,12 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
     if(!cotangentFrame(p, bumpDDX, bumpDDY, normalize(n), frame))
         return;
 
-    /* Depth controls only the height offset, not the normal perturbation. */
+    /*
+     * Only the offset keeps the derivative frame: its columns are scaled UV
+     * gradients, which is the unit the offset is measured in. A unit-length
+     * vertex tangent does not carry that scale, so it is the shading normal's
+     * frame alone.
+     */
     if(bump_depth != 0.0) {
         vec2 offset = bumpOffset(p, frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).a);
         vec2 mappedOffset = bumpOffsetToSurfaceUV(offset);
@@ -275,7 +312,7 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
     }
 
     if(shading_mode == SHADING_MODE_PHONG && bump_scale != 0.0)
-        n = bumpNormal(frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+        n = bumpNormal(shadingFrame(normalize(n), tangent, frame), bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
 }
 
 vec4 getTexColour(in vec2 uv)
