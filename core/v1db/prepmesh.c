@@ -1496,6 +1496,19 @@ void BR_PUBLIC_ENTRY BrModelUpdate(br_model *model, br_uint_16 flags)
     br_boolean positions_reprepare = (flags & BR_MODU_VERTEX_POSITIONS) && !(model->flags & BR_MODF_CUSTOM_NORMALS);
 
     /*
+     * A tangent update needs one when the tangents are the caller's and welding is on. A supplied
+     * tangent is part of a vertex's identity (TVCompare_MXYZUVNT), so the groups an incremental
+     * update transcribes into were welded under the frames the model held before it: two source
+     * vertices that were identical then share one prepared vertex, whose vertex_user names one of
+     * them, and PrepareSuppliedGroupTangents copies that one - the other's new frame is dropped.
+     * Generated tangents take no part in identity, and a DONT_WELD model never merged two source
+     * vertices, so both keep the incremental path, which exists to be cheaper than the model
+     * rebuild this costs a streaming caller.
+     */
+    br_boolean tangents_reprepare = (flags & BR_MODU_VERTEX_TANGENTS) && (model->flags & BR_MODF_CUSTOM_TANGENTS) &&
+                                    !(model->flags & BR_MODF_DONT_WELD);
+
+    /*
      * Catch internal update - just look up new material stored pointers
      */
     if(flags & _BR_MODU_RESERVED && !(model->flags & BR_MODF_USED_PREPARED_USER)) {
@@ -1514,8 +1527,8 @@ void BR_PUBLIC_ENTRY BrModelUpdate(br_model *model, br_uint_16 flags)
         /*
          * See if the only thing needed is to copy new parts over
          */
-    } else if(model->prepared && !positions_reprepare && !(flags & ~(MODU_VERTEX_COPY_FLAGS | MODU_FACE_COPY_FLAGS)) &&
-              !(model->flags & BR_MODF_USED_PREPARED_USER)) {
+    } else if(model->prepared && !positions_reprepare && !tangents_reprepare &&
+              !(flags & ~(MODU_VERTEX_COPY_FLAGS | MODU_FACE_COPY_FLAGS)) && !(model->flags & BR_MODF_USED_PREPARED_USER)) {
 
         v11m = model->prepared;
 
