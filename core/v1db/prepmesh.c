@@ -17,10 +17,24 @@
 #include "brmath.h"
 
 #include "formats.h"
+#include "mikktspace.h"
 
-#define MODU_FACE_COPY_FLAGS   (BR_MODU_FACE_COLOURS | BR_MODU_FACE_EQUATIONS)
+#define MODU_FACE_COPY_FLAGS (BR_MODU_FACE_COLOURS | BR_MODU_FACE_EQUATIONS)
 
-#define MODU_VERTEX_COPY_FLAGS (BR_MODU_VERTEX_POSITIONS | BR_MODU_VERTEX_COLOURS | BR_MODU_VERTEX_MAPPING | BR_MODU_VERTEX_NORMALS)
+#define MODU_VERTEX_COPY_FLAGS \
+    (BR_MODU_VERTEX_POSITIONS | BR_MODU_VERTEX_COLOURS | BR_MODU_VERTEX_MAPPING | BR_MODU_VERTEX_NORMALS | BR_MODU_VERTEX_TANGENTS)
+
+/*
+ * The one flag that rebuilds a group's tangents on an incremental update.
+ *
+ * Generation is expensive - it welds, groups and sorts the whole group - and an
+ * update that moves positions, mapping or normals can arrive once per frame on
+ * a streamed mesh, where a per-chunk regeneration is a frame-time freeze rather
+ * than a cost. So the caller opts in. A full prepare still generates; an
+ * incremental update leaves the tangents pointing where the surface did until
+ * the caller says the surface has changed enough to matter.
+ */
+#define MODU_VERTEX_TANGENT_FLAGS (BR_MODU_VERTEX_TANGENTS)
 
 /*
  * Temporary structure used whilst processing normals and groups
@@ -491,6 +505,7 @@ static void PrepareGroups(br_model *model)
     br_vector3 *position;
     br_vector2 *map;
     br_vector3 *normal;
+    br_vector4 *tangent;
     br_fvector3 last_n;
 
     br_colour       *v11fcolours, *v11vcolours;
@@ -653,6 +668,7 @@ static void PrepareGroups(br_model *model)
                  PREP_ALIGN(nf * sizeof(*v11g->vertex_numbers)) + PREP_ALIGN(nf * sizeof(*v11g->edges)) + PREP_ALIGN(nf * sizeof(*v11g->eqn)) +
 
                  PREP_ALIGN(nv * sizeof(*v11g->position)) + PREP_ALIGN(nv * sizeof(*v11g->map)) + PREP_ALIGN(nv * sizeof(*v11g->normal)) +
+                 PREP_ALIGN(nv * sizeof(*v11g->tangent)) +
 
                  PREP_ALIGN(nf * sizeof(br_colour)) + PREP_ALIGN(nv * sizeof(br_colour)) + PREP_ALIGN(nv * sizeof(br_uint_8)) +
                  PREP_ALIGN(nf * sizeof(br_uint_8)) + nv * sizeof(br_int_16) + nf * sizeof(br_int_16);
@@ -689,6 +705,8 @@ static void PrepareGroups(br_model *model)
     cp += PREP_ALIGN(nv * sizeof(*v11g->map));
     normal = (void *)cp;
     cp += PREP_ALIGN(nv * sizeof(*v11g->normal));
+    tangent = (void *)cp;
+    cp += PREP_ALIGN(nv * sizeof(*v11g->tangent));
 
     v11vcolours = (void *)cp;
     cp += PREP_ALIGN(nv * sizeof(br_colour));
@@ -759,6 +777,7 @@ static void PrepareGroups(br_model *model)
     v11g[0].position = position;
     v11g[0].map      = map;
     v11g[0].normal   = normal;
+    v11g[0].tangent  = tangent;
 
     v11g[0].vertex_colours = v11vcolours;
     v11g[0].vertex_index   = v11vindex;
@@ -784,6 +803,7 @@ static void PrepareGroups(br_model *model)
             v11g[g].position = position + count + 1;
             v11g[g].map      = map + count + 1;
             v11g[g].normal   = normal + count + 1;
+            v11g[g].tangent  = tangent + count + 1;
 
             v11g[g].vertex_colours = v11vcolours + count + 1;
             v11g[g].vertex_index   = v11vindex + count + 1;
@@ -834,6 +854,256 @@ static void PrepareGroups(br_model *model)
      * Release scratchpad
      */
     BrScratchFree(temp_verts);
+}
+
+/*
+ * Tangent frames
+ *
+ * Every prepared vertex gets a frame for its mapping's +U direction: the tangent in x, y and z,
+ * and the handedness sign of the bitangent in w (see br_vertex::t). The frames are MikkTSpace's,
+ * because its welding and its per-vertex average are what a glTF primitive without a TANGENT is
+ * expected to get; a frame of our own would agree with it only by accident.
+ *
+ * A prepared vertex is already split per source vertex, material, normal and mapping, and
+ * MikkTSpace welds on exactly those, so a corner and the prepared vertex it names are one welding
+ * class: a corner's result can be written straight into its vertex.
+ *
+ * They are not written back to br_vertex.t, as generated normals are not written back to n. A
+ * group whose tangents the caller supplied keeps them instead (GroupTangentsSupplied), which is
+ * decided per group, so a model may carry them on some of its primitives only.
+ */
+
+/*
+ * A NaN fails both comparisons, which is all a prepared model needs to refuse: a tangent that is
+ * not a number must never reach a driver. This guards the supplied path and the guard MikkTSpace's
+ * results pass through.
+ */
+static br_boolean TangentFinite(br_scalar s)
+{
+    return s >= BR_SCALAR_MIN && s <= BR_SCALAR_MAX;
+}
+
+static br_boolean TangentVectorFinite(const br_vector3 *v)
+{
+    return TangentFinite(v->v[0]) && TangentFinite(v->v[1]) && TangentFinite(v->v[2]);
+}
+
+/*
+ * Turn a tangent into the vertex's frame: make it perpendicular to the vertex normal (Gram-
+ * Schmidt) and unit length. The frame a shader builds from it, mat3(t, cross(n, t) * w, n), is
+ * orthonormal only when t is. A vertex with no usable normal, or a tangent that collapses onto it,
+ * gets no frame at all and keeps w = 0.
+ */
+static br_boolean ProjectTangent(br_vector3 *t, const br_vector3 *normal, const br_vector3 *tangent)
+{
+    br_vector3 n;
+    br_scalar  d;
+
+    if(!TangentVectorFinite(normal))
+        return BR_FALSE;
+
+    if(!BrVector3Normalise0(&n, normal))
+        return BR_FALSE;
+
+    d = BrVector3Dot(&n, tangent);
+
+    t->v[0] = tangent->v[0] - n.v[0] * d;
+    t->v[1] = tangent->v[1] - n.v[1] * d;
+    t->v[2] = tangent->v[2] - n.v[2] * d;
+
+    if(!BrVector3Normalise0(t, t))
+        return BR_FALSE;
+
+    return TangentVectorFinite(t);
+}
+
+/*
+ * Whether a group's tangents come from the caller rather than from this pass: the model marks its
+ * tangents as supplied, and at least one of the vertices the group's faces reference carries one.
+ * It is all-or-nothing for the group - one supplied tangent makes the group's tangents the
+ * caller's - because a model may carry tangents on some of its primitives only, and a primitive
+ * with none gets them generated whatever the flag says.
+ */
+static br_boolean GroupTangentsSupplied(struct v11group *group, br_model *model)
+{
+    int v;
+
+    if(!(model->flags & BR_MODF_CUSTOM_TANGENTS))
+        return BR_FALSE;
+
+    for(v = 0; v < group->nvertices; v++)
+        if(model->vertices[group->vertex_user[v]].t.v[3] != BR_FRACTION(0.0))
+            return BR_TRUE;
+
+    return BR_FALSE;
+}
+
+/*
+ * Take a group's frames from the caller's br_vertex.t. A vertex reaches the group through the
+ * source vertex the first face that references it names, which is also the answer to welding - a
+ * welded vertex carries the tangent of the vertex it was merged into, as it carries its normal.
+ *
+ * The invariant is that a w in br_vertex is exactly -1, +1 or 0, established by the reader that
+ * supplied it, so anything else is no sign at all: such a vertex, and one whose tangent does not
+ * survive being projected against the vertex normal, is left at w = 0.
+ */
+static void PrepareSuppliedGroupTangents(struct v11group *group, br_model *model)
+{
+    br_vector3 t;
+    br_scalar  w;
+    int        v;
+
+    for(v = 0; v < group->nvertices; v++) {
+        br_vertex *srcv = model->vertices + group->vertex_user[v];
+
+        w = BrFractionToScalar(srcv->t.v[3]);
+
+        if(w != BR_SCALAR(1.0) && w != BR_SCALAR(-1.0))
+            continue;
+
+        t.v[0] = BrFractionToScalar(srcv->t.v[0]);
+        t.v[1] = BrFractionToScalar(srcv->t.v[1]);
+        t.v[2] = BrFractionToScalar(srcv->t.v[2]);
+
+        if(!ProjectTangent(&t, group->normal + v, &t))
+            continue;
+
+        group->tangent[v].v[0] = t.v[0];
+        group->tangent[v].v[1] = t.v[1];
+        group->tangent[v].v[2] = t.v[2];
+        group->tangent[v].v[3] = w;
+    }
+}
+
+/*
+ * MikkTSpace addresses a face corner; the user data is the group, and the group's own arrays are
+ * reached through vertex_numbers.
+ */
+static const struct v11group *TSpaceGroup(const SMikkTSpaceContext *ctx)
+{
+    return ctx->m_pUserData;
+}
+
+static int TSpaceGetNumFaces(const SMikkTSpaceContext *ctx)
+{
+    return TSpaceGroup(ctx)->nfaces;
+}
+
+static int TSpaceGetNumVerticesOfFace(const SMikkTSpaceContext *ctx, const int iFace)
+{
+    (void)ctx;
+    (void)iFace;
+
+    /* A prepared group holds triangles only: br_face is one, and vertex_numbers is a triple. */
+    return 3;
+}
+
+static void TSpaceGetPosition(const SMikkTSpaceContext *ctx, float fvPosOut[], const int iFace, const int iVert)
+{
+    const struct v11group *group = TSpaceGroup(ctx);
+    const br_vector3      *p     = group->position + group->vertex_numbers[iFace].v[iVert];
+
+    fvPosOut[0] = BrScalarToFloat(p->v[0]);
+    fvPosOut[1] = BrScalarToFloat(p->v[1]);
+    fvPosOut[2] = BrScalarToFloat(p->v[2]);
+}
+
+static void TSpaceGetNormal(const SMikkTSpaceContext *ctx, float fvNormOut[], const int iFace, const int iVert)
+{
+    const struct v11group *group = TSpaceGroup(ctx);
+    const br_vector3      *n     = group->normal + group->vertex_numbers[iFace].v[iVert];
+
+    fvNormOut[0] = BrScalarToFloat(n->v[0]);
+    fvNormOut[1] = BrScalarToFloat(n->v[1]);
+    fvNormOut[2] = BrScalarToFloat(n->v[2]);
+}
+
+static void TSpaceGetTexCoord(const SMikkTSpaceContext *ctx, float fvTexcOut[], const int iFace, const int iVert)
+{
+    const struct v11group *group = TSpaceGroup(ctx);
+    const br_vector2      *uv    = group->map + group->vertex_numbers[iFace].v[iVert];
+
+    fvTexcOut[0] = BrScalarToFloat(uv->v[0]);
+    fvTexcOut[1] = BrScalarToFloat(uv->v[1]);
+}
+
+/*
+ * MikkTSpace hands back a unit tangent and the sign of the bitangent for one face corner. The
+ * corner names the prepared vertex whose frame this is; fSign is +1 or -1, and only a tangent with
+ * a direction can carry a sign, so a result that is not finite or has no length keeps w = 0.
+ */
+static void TSpaceSetSpaceBasic(const SMikkTSpaceContext *ctx, const float fvTangent[], const float fSign, const int iFace, const int iVert)
+{
+    const struct v11group *group = TSpaceGroup(ctx);
+    br_vector4            *out   = group->tangent + group->vertex_numbers[iFace].v[iVert];
+    br_vector3             tan;
+
+    tan.v[0] = BrFloatToScalar(fvTangent[0]);
+    tan.v[1] = BrFloatToScalar(fvTangent[1]);
+    tan.v[2] = BrFloatToScalar(fvTangent[2]);
+
+    if(!TangentVectorFinite(&tan) || BrVector3Length(&tan) == BR_SCALAR(0.0)) {
+        out->v[0] = out->v[1] = out->v[2] = out->v[3] = BR_SCALAR(0.0);
+        return;
+    }
+
+    out->v[0] = tan.v[0];
+    out->v[1] = tan.v[1];
+    out->v[2] = tan.v[2];
+    out->v[3] = BrFloatToScalar(fSign);
+}
+
+/*
+ * Build the frame of every vertex of a group with MikkTSpace. It returns false only for a mesh it
+ * cannot start on - no triangles, or an allocation failure - never for geometry it finds
+ * degenerate, which it handles. A group whose call fails keeps the zeroed tangents the caller left
+ * it with, which is w = 0 everywhere and so the shader's derivative frame; that is a usable model,
+ * and it is worth more than aborting the update that was asked for.
+ */
+static void PrepareGeneratedGroupTangents(struct v11group *group, br_model *model, int group_index)
+{
+    SMikkTSpaceInterface iface;
+    SMikkTSpaceContext   ctx;
+
+    iface.m_getNumFaces          = TSpaceGetNumFaces;
+    iface.m_getNumVerticesOfFace = TSpaceGetNumVerticesOfFace;
+    iface.m_getPosition          = TSpaceGetPosition;
+    iface.m_getNormal            = TSpaceGetNormal;
+    iface.m_getTexCoord          = TSpaceGetTexCoord;
+    iface.m_setTSpace            = NULL;
+    iface.m_setTSpaceBasic       = TSpaceSetSpaceBasic;
+
+    ctx.m_pInterface = &iface;
+    ctx.m_pUserData  = group;
+
+    if(!genTangSpaceDefault(&ctx))
+        BrLogWarn("V1DB", "model \"%s\": group %d has no tangents (MikkTSpace could not build them); its vertices keep w = 0",
+                  model->identifier ? model->identifier : "(unnamed)", group_index);
+}
+
+static void PrepareGroupTangents(struct v11group *group, br_model *model, int group_index)
+{
+    /*
+     * The prepared block is reused when BrModelUpdate finds it big enough, so the tangents are
+     * cleared here rather than assumed to be zero.
+     */
+    BrMemSet(group->tangent, 0, group->nvertices * sizeof(*group->tangent));
+
+    if(GroupTangentsSupplied(group, model))
+        PrepareSuppliedGroupTangents(group, model);
+    else
+        PrepareGeneratedGroupTangents(group, model, group_index);
+}
+
+/*
+ * Build the tangent frame of every vertex of every prepared group.
+ */
+static void PrepareTangents(br_model *model, struct v11model *v11m)
+{
+    int g;
+
+    for(g = 0; g < v11m->ngroups; g++)
+        PrepareGroupTangents(v11m->groups + g, model, g);
 }
 
 /*
@@ -1147,6 +1417,13 @@ void BR_PUBLIC_ENTRY BrModelUpdate(br_model *model, br_uint_16 flags)
                 RegenerateFaceNormals(v11m);
         }
 
+        /*
+         * Opt-in, because this runs once per update and an update can arrive once a frame on a
+         * streamed mesh; see MODU_VERTEX_TANGENT_FLAGS.
+         */
+        if(flags & MODU_VERTEX_TANGENT_FLAGS)
+            PrepareTangents(model, v11m);
+
         v11m->bounds = model->bounds;
         v11m->radius = model->radius;
         if(centre_valid && centred_radius < model->radius) {
@@ -1193,6 +1470,7 @@ void BR_PUBLIC_ENTRY BrModelUpdate(br_model *model, br_uint_16 flags)
         }
 
         PrepareGroups(model);
+        PrepareTangents(model, model->prepared);
         BrPrepareEdges(model);
 
         v11m = model->prepared;
