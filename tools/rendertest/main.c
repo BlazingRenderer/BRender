@@ -36,6 +36,7 @@
 #include "rt_demo.h"
 #include "vkwitness.h"
 #include "b2dwitness.h"
+#include "bumpwitness.h"
 #include "mipwitness.h"
 #include "mswitness.h"
 #include "pmwitness.h"
@@ -133,6 +134,7 @@ static int         rt_cfg_ms_witness       = 0;
 static int         rt_cfg_2d_witness       = 0;
 static int         rt_cfg_pm_witness       = 0;
 static int         rt_cfg_parallax_witness = 0;
+static int         rt_cfg_bump_witness     = 0;
 static int         rt_cfg_material_witness = 0;
 static int         rt_cfg_wf_witness       = 0;
 static int         rt_env_witness_done     = 0;
@@ -2215,6 +2217,16 @@ static int rt_run(rt_demo *demo)
         return g_failed;
     }
 
+    if(rt_cfg_bump_witness) {
+        BrRendererEnd();
+
+        if(rt_bump_witness_run(demo, rt_cfg_vulkan ? "vkrend" : rt_cfg_device) != BRE_OK)
+            g_failed = 1;
+
+        printf("RT result=%s failures=%d\n", g_failed ? "FAIL" : "PASS", g_failed ? 1 : 0);
+        return g_failed;
+    }
+
     if(rt_cfg_wf_witness) {
         BrRendererEnd();
 
@@ -2664,6 +2676,7 @@ static int rt_list_scene_dir(const char *dir)
 #define ARGDEF_MS_WITNESS       322
 #define ARGDEF_PARALLAX_WITNESS 320
 #define ARGDEF_MATERIAL_WITNESS 321
+#define ARGDEF_BUMP_WITNESS     323
 
 /* Laid out as a grid so the set reads as one list; held out of clang-format. */
 // clang-format off
@@ -2685,6 +2698,7 @@ static const struct parg_option rt_argdefs[] = {
     {.name = "mip-witness",      .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_MIP_WITNESS     },
     {.name = "ms-witness",       .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_MS_WITNESS      },
     {.name = "parallax-witness", .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_PARALLAX_WITNESS},
+    {.name = "bump-witness",     .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_BUMP_WITNESS    },
     {.name = "material-witness", .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_MATERIAL_WITNESS},
     {.name = "vk-witness",       .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_VK_WITNESS      },
     {.name = "list",             .has_arg = PARG_NOARG,  .flag = NULL, .val = ARGDEF_LIST            },
@@ -2818,6 +2832,10 @@ static rt_parse rt_parse_args(int argc, char *const *argv)
                 rt_cfg_parallax_witness = 1;
                 break;
 
+            case ARGDEF_BUMP_WITNESS:
+                rt_cfg_bump_witness = 1;
+                break;
+
             case ARGDEF_MATERIAL_WITNESS:
                 rt_cfg_material_witness = 1;
                 break;
@@ -2884,11 +2902,13 @@ static void rt_usage(FILE *out, const char *argv0)
             "  --2d-witness       run the Br2D immediate-path witness and exit\n"
             "  --parallax-witness\n"
             "                     run the parallax offset witness and exit\n"
+            "  --bump-witness\n"
+            "                     run the shading-normal witness and exit\n"
             "  --material-witness\n"
             "                     run the material round-trip witness and exit\n"
             "  --wireframe-witness\n"
             "                     run the wireframe witness and exit\n"
-            "  --vulkan           use a vkrend front screen for --vk-witness or --parallax-witness\n"
+            "  --vulkan           use a vkrend front screen for --vk-witness, --parallax-witness or --bump-witness\n"
             "  --vk-witness       run the vkrend witness and exit\n"
             "  -l, --list         list the scenes and exit\n"
             "  --list-scene-dir <dir>\n"
@@ -2944,8 +2964,10 @@ int main(int argc, char **argv)
     if(rt_cfg_vk_witness)
         rt_cfg_vulkan = 1;
 
-    if(rt_cfg_vulkan && !rt_cfg_vk_witness && !rt_cfg_parallax_witness && !rt_cfg_ms_witness) {
-        fprintf(stderr, "--vulkan needs --vk-witness or --parallax-witness: the fixture corpus cannot run on a Vulkan front screen\n");
+    if(rt_cfg_vulkan && !rt_cfg_vk_witness && !rt_cfg_parallax_witness && !rt_cfg_bump_witness && !rt_cfg_ms_witness) {
+        fprintf(
+            stderr,
+            "--vulkan needs --vk-witness, --parallax-witness or --bump-witness: the fixture corpus cannot run on a Vulkan front screen\n");
         return 2;
     }
 

@@ -4,6 +4,8 @@ add_executable(rendertest
         main.c
         b2dwitness.c
         b2dwitness.h
+        bumpwitness.c
+        bumpwitness.h
         mipwitness.c
         mipwitness.h
         mswitness.c
@@ -258,6 +260,21 @@ if (BUILD_TESTING)
                          ENVIRONMENT "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=true")
 
     #
+    # The bump-normal witness (main.c --bump-witness). The corpus cannot tell
+    # whether the shading normal was perturbed through the right frame: a map
+    # sampled with the wrong handedness, or through a frame that carries the
+    # mapping's own scale, is a different image in any case, and two frames that
+    # are wrong in the same way agree. The witness builds a quad per case, each
+    # with a mapping and a map it knows, lights them at a known direction, and
+    # checks the shaded pixel against the value the perturbed normal predicts - a
+    # self-check, not a stored checksum, so there is nothing to bless. Only
+    # glrend and vkrend have a shader that reads the tangent-space normal.
+    #
+    add_test(NAME "bumpw-glrend" COMMAND rendertest --bump-witness --device glrend)
+    set_tests_properties("bumpw-glrend" PROPERTIES
+                         ENVIRONMENT "SDL_VIDEODRIVER=offscreen;LIBGL_ALWAYS_SOFTWARE=true")
+
+    #
     # The wireframe witness (main.c --wireframe-witness). The corpus cannot tell
     # BR_RSTYLE_WIREFRAME from BR_RSTYLE_EDGES - its fixtures are glTF files, and no glTF
     # path carries br_face::flags, so both styles draw the same edges there - and the choice
@@ -314,6 +331,10 @@ if (BUILD_TESTING)
 
         add_test(NAME "pxw-vkrend" COMMAND rendertest --vulkan --parallax-witness)
         set_tests_properties("pxw-vkrend" PROPERTIES
+                             ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
+
+        add_test(NAME "bumpw-vkrend" COMMAND rendertest --vulkan --bump-witness)
+        set_tests_properties("bumpw-vkrend" PROPERTIES
                              ENVIRONMENT "SDL_VIDEODRIVER=offscreen")
 
         #
