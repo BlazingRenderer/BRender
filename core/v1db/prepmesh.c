@@ -1107,6 +1107,31 @@ static void TSpaceGetTexCoord(const SMikkTSpaceContext *ctx, float fvTexcOut[], 
 }
 
 /*
+ * Whether one triangle's own UVs have area. The determinant is tested against an epsilon scaled by
+ * the longer of its two UV edges, which is the test the shaders make on the UV gradients: a mapping
+ * with no area names no direction to project into the tangent plane, and both ends have to agree on
+ * which mappings those are. A single-texel mapping fails it, and so does every UV lying on one line.
+ */
+static br_boolean TSpaceFaceHasArea(const struct v11group *group, int iFace)
+{
+    const br_vector2 *uv0 = group->map + group->vertex_numbers[iFace].v[0];
+    const br_vector2 *uv1 = group->map + group->vertex_numbers[iFace].v[1];
+    const br_vector2 *uv2 = group->map + group->vertex_numbers[iFace].v[2];
+    br_scalar         du1x, du1y, du2x, du2y, det, len1, len2;
+
+    du1x = uv1->v[0] - uv0->v[0];
+    du1y = uv1->v[1] - uv0->v[1];
+    du2x = uv2->v[0] - uv0->v[0];
+    du2y = uv2->v[1] - uv0->v[1];
+
+    det  = du1x * du2y - du2x * du1y;
+    len1 = du1x * du1x + du1y * du1y;
+    len2 = du2x * du2x + du2y * du2y;
+
+    return BR_ABS(det) > BR_SCALAR(1e-4) * (len1 > len2 ? len1 : len2) ? BR_TRUE : BR_FALSE;
+}
+
+/*
  * MikkTSpace hands back a unit tangent and the sign of the bitangent for one face corner. The
  * corner names the prepared vertex whose frame this is; fSign is +1 or -1, and only a tangent with
  * a direction can carry a sign, so a result that is not finite or has no length is no frame at all,
@@ -1121,6 +1146,19 @@ static void TSpaceSetSpaceBasic(const SMikkTSpaceContext *ctx, const float fvTan
     struct tspace_vertex  *vertex = TSpaceVertices(ctx) + group->vertex_numbers[iFace].v[iVert];
     br_vector4             frame;
     br_vector3             tan;
+
+    /*
+     * MikkTSpace seeds every tangent space with vOs = (1,0,0), vOt = (0,1,0) and bOrient = false, and
+     * only overwrites one for a face whose UVs have area, so a corner of a face without area hands
+     * back that seed. A seed is not a measurement: its direction is one the mapping does not have,
+     * and the sign it carries is the seed's own. Drop the corner instead of recording it, which
+     * leaves a vertex no area-bearing face names with the zeroed tangents this pass starts from -
+     * w = 0, the shader's own fallback - and leaves a vertex that some area-bearing face names with
+     * that face's frame and that face's sign, free of a disagreement from a space that was never
+     * written.
+     */
+    if(!TSpaceFaceHasArea(group, iFace))
+        return;
 
     tan.v[0] = BrFloatToScalar(fvTangent[0]);
     tan.v[1] = BrFloatToScalar(fvTangent[1]);
