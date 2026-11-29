@@ -55,15 +55,25 @@ void main()
      * model_view, not the normal matrix: a tangent lies *in* the surface and
      * transforms with it, where the normal matrix exists to keep a normal
      * perpendicular under a non-uniform scale, and would tilt the frame off the
-     * tangent plane. w is the bitangent's sign and is carried unchanged. A
-     * vertex with no usable tangent - w == 0, or a zero direction - contributes
-     * zero, so the fragment shader falls back rather than normalising it.
+     * tangent plane. A vertex with no usable tangent - w == 0, or a zero
+     * direction - contributes zero, so the fragment shader falls back rather
+     * than normalising it.
+     *
+     * w is the bitangent's sign, and it carries the model transform's handedness
+     * with it: cross(A*N, A*T) is determinant(A) times the image of
+     * cross(N, T), so under a mirror (a negative determinant, as a negative
+     * scale gives) cross(N', T') is the *negative* of the bitangent's image and a
+     * w carried unchanged would reconstruct it on the wrong side. sign() is 0
+     * for a singular transform: the surface has collapsed, so no frame survives
+     * and the vertex contributes no tangent - the same fallback state as w == 0,
+     * and no NaN either way.
      */
-    vec3 tangentDirection      = mat3(model_view) * aTangent.xyz;
+    vec3  tangentDirection     = mat3(model_view) * aTangent.xyz;
     float tangentLengthSquared = dot(tangentDirection, tangentDirection);
+    float handedness           = sign(determinant(mat3(model_view)));
 
-    tangent = aTangent.w != 0.0 && tangentLengthSquared > 0.0
-                  ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w)
+    tangent = aTangent.w != 0.0 && handedness != 0.0 && tangentLengthSquared > 0.0
+                  ? vec4(tangentDirection * inversesqrt(tangentLengthSquared), aTangent.w * handedness)
                   : vec4(0.0);
 
     pos = mvp * pos;

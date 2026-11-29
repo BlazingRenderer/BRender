@@ -27,13 +27,11 @@ uniform sampler2D  bump_texture;
 /*
  * The surface's tangent frame, from the derivatives of the mapping: the frame
  * the height offset is measured in. The frame follows the interpolated normal on
- * a smoothly shaded triangle.
+ * a smoothly shaded triangle. The derivatives are the caller's, so that every
+ * one of them is taken in the shader's uniform control flow.
  */
-bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
+bool cotangentFrame(in vec3 dp1, in vec3 dp2, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
-    vec3 dp1 = dFdx(p);
-    vec3 dp2 = dFdy(p);
-
     /* Perspective interpolation can leave roundoff in an otherwise rank-one UV gradient. */
     float uvLengthSquared = max(dot(duv1, duv1), dot(duv2, duv2));
     if(!(abs(determinant(mat2(duv1, duv2))) > 1e-4 * uvLengthSquared))
@@ -65,11 +63,8 @@ bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 f
  * front-facing fragment. It returns false where the mapping has no direction in
  * the tangent plane to build an axis from.
  */
-bool orthonormalFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
+bool orthonormalFrame(in vec3 dp1, in vec3 dp2, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
-    vec3 dp1 = dFdx(p);
-    vec3 dp2 = dFdy(p);
-
     float det             = determinant(mat2(duv1, duv2));
     float uvLengthSquared = max(dot(duv1, duv1), dot(duv2, duv2));
 
@@ -98,11 +93,14 @@ bool orthonormalFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3
  * The shading normal's frame: the vertex's own tangent where the model supplied
  * one, and the mapping's orthonormal frame where it did not. The vertex tangent
  * is the mapping's +U direction under the model's own UVs, so it does not follow
- * the screen-space gradients of a tiled or affine-projected mapping. Returns
- * false only where the fallback frame cannot be built, so that the normal is
- * left unperturbed there rather than perturbed through an arbitrary frame.
+ * the screen-space gradients of a tiled or affine-projected mapping - which is
+ * also why a usable vertex frame needs nothing of the mapping here. Returns
+ * false only where there is no usable frame at all, so that the normal is left
+ * unperturbed there rather than perturbed through an arbitrary frame.
+ *
+ * The derivatives are the caller's; see cotangentFrame().
  */
-bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 p, in vec2 duv1, in vec2 duv2, out mat3 frame)
+bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 dp1, in vec3 dp2, in vec2 duv1, in vec2 duv2, out mat3 frame)
 {
     /*
      * w is the bitangent's sign and is interpolated, so a fragment between a
@@ -112,13 +110,21 @@ bool shadingFrame(in vec3 n, in vec4 vertexTangent, in vec3 p, in vec2 duv1, in 
      * because a fraction is neither sign.
      */
     if(abs(vertexTangent.w) <= 0.5)
-        return orthonormalFrame(p, duv1, duv2, n, frame);
+        return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
 
-    vec3  t             = vertexTangent.xyz;
+    /*
+     * The interpolated basis is not orthonormal even where every vertex's own is:
+     * the tangent and the normal that were perpendicular at the corners are not
+     * perpendicular between them, and the component the interpolated tangent
+     * carries along the interpolated normal skews the frame, tilting the sampled
+     * normal out of the surface's tangent plane. Project the tangent into that
+     * plane first, then validate what the projection leaves, then normalise it.
+     */
+    vec3  t             = vertexTangent.xyz - n * dot(n, vertexTangent.xyz);
     float lengthSquared = dot(t, t);
 
     if(!(lengthSquared > 0.0) || isinf(lengthSquared))
-        return orthonormalFrame(p, duv1, duv2, n, frame);
+        return orthonormalFrame(dp1, dp2, duv1, duv2, n, frame);
 
     t *= inversesqrt(lengthSquared);
 
@@ -323,39 +329,57 @@ bool bumpTransformInvertible(mat2 transform)
 
 void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
 {
+    /*
+     * Every derivative the bump frame can need is taken here, before any branch,
+     * and handed to the constructors: a shadingFrame() fallback chosen on the
+     * interpolated w is non-uniform control flow, and a derivative taken inside
+     * it is undefined. The UV is the unoffset one, so a sampler picks the level
+     * that co-ordinate would have chosen rather than one blurred by the offset.
+     */
+    vec3 dp1 = dFdx(p);
+    vec3 dp2 = dFdy(p);
+
+    vec2 bumpUV  = applyMapTransform(applyBumpMapTransform(surfaceUV));
+    vec2 bumpDDX = dFdx(bumpUV);
+    vec2 bumpDDY = dFdy(bumpUV);
+
     if(!bump_enabled)
         return;
 
-    if(!bumpTransformInvertible(mat2(map_transform)) || !bumpTransformInvertible(mat2(bump_map_transform)))
-        return;
-
-    /* Derivatives of the unoffset UV, before the colour key's discard. */
-    vec2 bumpUV = applyMapTransform(applyBumpMapTransform(surfaceUV));
-    vec2 bumpDDX = dFdx(bumpUV);
-    vec2 bumpDDY = dFdy(bumpUV);
-    mat3 frame;
-
-    if(!cotangentFrame(p, bumpDDX, bumpDDY, normalize(n), frame))
-        return;
+    vec3 unitNormal = normalize(n);
 
     /*
-     * Only the offset keeps the derivative frame: its columns are scaled UV
-     * gradients, which is the unit the offset is measured in. The shading
-     * normal's frame is the orthonormal one, built separately.
+     * The height offset is the one requirement the mapping has to satisfy: its
+     * size is measured in the cotangent frame's columns, which carry the
+     * mapping's scale, and it is carried back into the colour map's co-ordinates
+     * through the inverses of both map transforms. Where the mapping cannot give
+     * that frame, or cannot be inverted, the offset is skipped and the shading
+     * normal is still perturbed below.
      */
-    if(bump_depth != 0.0) {
-        vec2 offset = bumpOffset(p, frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).a);
-        vec2 mappedOffset = bumpOffsetToSurfaceUV(offset);
-        if(any(isnan(mappedOffset)) || any(isinf(mappedOffset)))
-            return;
-        bumpUV   += offset;
-        mappedUV += mappedOffset;
+    if(bump_depth != 0.0 && bumpTransformInvertible(mat2(map_transform)) && bumpTransformInvertible(mat2(bump_map_transform))) {
+        mat3 frame;
+
+        if(cotangentFrame(dp1, dp2, bumpDDX, bumpDDY, unitNormal, frame)) {
+            vec2 offset       = bumpOffset(p, frame, bumpTexel(bumpUV, bumpDDX, bumpDDY).a);
+            vec2 mappedOffset = bumpOffsetToSurfaceUV(offset);
+
+            if(!any(isnan(mappedOffset)) && !any(isinf(mappedOffset))) {
+                bumpUV += offset;
+                mappedUV += mappedOffset;
+            }
+        }
     }
 
+    /*
+     * The shading normal needs a frame, not an invertible mapping: the vertex's
+     * own tangent where the model supplied one, and the mapping's derivative
+     * frame only where it did not, so degenerate UVs cost the offset and not the
+     * bump.
+     */
     if(shading_mode == SHADING_MODE_PHONG && bump_scale != 0.0) {
         mat3 unitFrame;
 
-        if(shadingFrame(normalize(n), tangent, p, bumpDDX, bumpDDY, unitFrame))
+        if(shadingFrame(unitNormal, tangent, dp1, dp2, bumpDDX, bumpDDY, unitFrame))
             n = bumpNormal(unitFrame, bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
     }
 }
