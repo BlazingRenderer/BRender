@@ -17,9 +17,10 @@ layout(location = 8) in vec4 vTangent;
 layout(set = 0, binding = 4) uniform sampler2D bump_map;
 
 /*
- * The surface's tangent frame from the derivatives of the mapping: the frame the height
- * offset is measured in, and the shading frame where the group has no vertex tangent.
- * The frame follows the interpolated normal on a smoothly shaded triangle.
+ * The surface's cotangent frame from the derivatives of the mapping: the frame the height
+ * offset is measured in. The frame follows the interpolated normal on a smoothly shaded
+ * triangle. Its columns are scaled UV gradients rather than unit vectors - the scale is
+ * what the offset is measured in - so the shading normal takes tangentFrame() instead.
  */
 bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 frame)
 {
@@ -53,9 +54,44 @@ bool cotangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n, out mat3 f
 }
 
 /*
+ * The tangent frame from the derivatives of the mapping: the mapping's +U direction
+ * projected onto the surface and normalised, and the bitangent that the mapping's +V
+ * direction puts on the far side of it. Its columns are unit length and at right angles,
+ * because that is the frame a tangent-space normal map is written in - glTF 2.0's tangent
+ * is normalised and its bitangent is cross(n, t) * w - whereas cotangentFrame's columns
+ * carry the mapping's scale. The two frames are the same frame only where the mapping is
+ * conformal; elsewhere the cotangent frame keeps a stretched mapping's tilt, and this one
+ * gives the texel the tilt it asks for.
+ *
+ * dFdy runs backwards under Vulkan's clip space, but dFdx(uv) turns with dFdx(p), so what
+ * is recovered here is the surface's own +U and +V directions under either convention and
+ * needs no correction the way cotangentFrame's columns do.
+ *
+ * The mapping has already been rejected as degenerate by cotangentFrame(), which is what
+ * keeps the determinantUV division meaningful.
+ */
+mat3 tangentFrame(in vec3 p, in vec2 duv1, in vec2 duv2, in vec3 n)
+{
+    vec3  dp1           = dFdx(p);
+    vec3  dp2           = dFdy(p);
+    float determinantUV = determinant(mat2(duv1, duv2));
+
+    /* The mapping's derivatives: the screen gradients through the inverse of the UV Jacobian. */
+    vec3 dPdu = (duv2.y * dp1 - duv1.y * dp2) / determinantUV;
+    vec3 dPdv = (duv1.x * dp2 - duv2.x * dp1) / determinantUV;
+
+    vec3 t = normalize(dPdu - n * dot(n, dPdu));
+
+    /* The bitangent is whichever side of the tangent the mapping's +V direction falls on. */
+    vec3 b = cross(n, t) * sign(dot(cross(n, t), dPdv));
+
+    return mat3(t, b, n);
+}
+
+/*
  * The shading normal's frame: the vertex's own tangent where the model supplied one,
- * and the derivative frame where it did not. The vertex tangent is the mapping's +U
- * direction under the model's own co-ordinates, so it does not follow the screen-space
+ * and the mapping's derivative frame where it did not. The vertex tangent is the mapping's
+ * +U direction under the model's own co-ordinates, so it does not follow the screen-space
  * gradients of a tiled or affine-projected mapping.
  */
 mat3 shadingFrame(in vec3 n, in vec4 vertexTangent, in mat3 derivativeFrame)
@@ -167,6 +203,10 @@ void applyBump(in vec3 p, in vec2 surfaceUV, inout vec2 mappedUV, inout vec3 n)
         mappedUV += mappedOffset;
     }
 
-    if(!gouraudShading() && pc.material.bump_scale != 0.0)
-        n = bumpNormal(shadingFrame(normalize(n), vTangent, frame), bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+    if(!gouraudShading() && pc.material.bump_scale != 0.0) {
+        vec3 surfaceNormal = normalize(n);
+
+        n = bumpNormal(shadingFrame(surfaceNormal, vTangent, tangentFrame(p, bumpDDX, bumpDDY, surfaceNormal)),
+                       bumpTexel(bumpUV, bumpDDX, bumpDDY).xyz);
+    }
 }
