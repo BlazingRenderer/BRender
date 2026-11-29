@@ -63,6 +63,17 @@ typedef struct br_vertex {
     br_uint_16  _pad0;
     br_fvector3 n; /* Surface normal at vertex	*/
 
+    /**
+     * \brief The tangent frame at the vertex, for the mapping's +U direction.
+     *
+     * The x, y and z components are the tangent. The w component is the handedness sign of the
+     * bitangent, -1 or +1, so that the bitangent is cross(n, tangent) * w.
+     *
+     * \li A w of 0 means there is no usable tangent, and must never be read as the sign zero: a
+     *     vertex without a frame has the shader derive one from the mapping instead.
+     */
+    br_fvector4 t;
+
 } br_vertex;
 
 /**
@@ -531,6 +542,8 @@ enum {
 
     BR_MODF_CUSTOM_EQUATIONS = 0x2000, /* Uses face equations from br_face structure */
 
+    BR_MODF_CUSTOM_TANGENTS = 0x4000, /* Uses vertex tangents from br_vertex structure where supplied */
+
     _BR_MODF_RESERVED = 0x8000
 };
 
@@ -549,6 +562,7 @@ enum {
     BR_MODU_PIVOT               = 0x0100,
     BR_MODU_PREPARED            = 0x0200,
     BR_MODU_PRIMITIVE_EQUATIONS = 0x0400,
+    BR_MODU_VERTEX_TANGENTS     = 0x0800,
     BR_MODU_ALL                 = 0x7FFF,
 
     _BR_MODU_RESERVED = 0x8000
